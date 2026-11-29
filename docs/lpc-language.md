@@ -170,6 +170,11 @@ module; they do not fall back to the root EFUN namespace. Local unaliased mounts
 are not supported. Runtime policy substitution, LPC-module dispatch through a
 mount, and inheritance/object `using` contexts are not implemented.
 
+Code generation retains each inheritance declaration's modifiers and slot, but
+does not resolve its parent or lay out inherited state yet. Paths and aliases
+remain in the AST for compile-time resolution.
+Creating object state for a class with unresolved inheritance fails explicitly.
+
 Mount slots are separate from variable slots. Class slot 0 is reserved for the
 anonymous (implicit) mount. Named `mount` and `inherit` aliases receive slots in
 their symbol entries. Unaliased `inherit` and `mount` declarations retain a

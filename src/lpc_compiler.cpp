@@ -266,8 +266,11 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
         for(auto& elt: prog_node.defs) {
             std::visit (overloaded {
                 [&](AST::Inheritance& inh) {
-                    // TODO: Implement inheritance handling (requires Sandbox integration)
-                    // prog->inherit_from(std::make_shared<ObjectClass>());
+                    if (inh.inheriting_slot != prog->inherits_.size())
+                        throw std::runtime_error("Inheritance slot out of order");
+                    ObjectClass::Inheritance inheritance;
+                    inheritance.signature = inh.signature;
+                    prog->inherits_.push_back(std::move(inheritance));
                 },
                 [&](AST::Mount& mount) {
                     for (const auto& declaration : std::get<AST::List>(mount.res_decl->node).elts) {

@@ -44,14 +44,22 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
     virtual_table_ = std::make_shared<VirtualTable>(const_pool_);
 }
 
-void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent) {
-    if (parent) {
-        for (auto& c: inherits_) {
-            if (c == parent)
-                return; // already inherited from this parent
-        }
-        inherits_.push_back(parent);
+std::size_t ObjectClass::num_variables_inheriting() const {
+    std::size_t total = num_variables_;
+    for (const auto& inheritance : inherits_) {
+        if (!inheritance.parent)
+            throw std::runtime_error("Inheritance parent has not been resolved");
+        total += inheritance.parent->num_variables_inheriting();
     }
+    return total;
+}
+
+void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent) {
+    if (!parent)
+        throw std::invalid_argument("Inheritance parent must not be null");
+    Inheritance inheritance;
+    inheritance.parent = std::move(parent);
+    inherits_.push_back(std::move(inheritance));
 }
 
 bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* entry) const {

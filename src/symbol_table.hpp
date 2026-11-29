@@ -41,6 +41,7 @@ typedef union symbol_signature_u {
         uint32_t is_const : 1; // indicates if the symbol is a compile-time constant
         uint32_t is_static : 1; // storage class specifier
         uint32_t is_public : 1; // visibility specifier
+        uint32_t is_private : 1; // explicit private visibility
         uint32_t is_nomask : 1; // indicates if the symbol cannot be overridden by derived classes
         uint32_t referenced : 1; // indicates if the symbol has been referenced
     } b;

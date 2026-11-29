@@ -28,13 +28,7 @@ public:
     std::size_t num_mounts() const { return mounts_.size(); }
     const lpcvm::ObjectRef& get_mount(std::size_t index) const { return mounts_.at(index); }
     std::size_t num_variables() const { return num_variables_; }
-    std::size_t num_variables_inheriting() const {
-        std::size_t total = num_variables_;
-        for (const auto& parent : inherits_) {
-            total += parent->num_variables_inheriting();
-        }
-        return total;
-    }
+    std::size_t num_variables_inheriting() const;
 
     const uint8_t* bytecode() const { return bytecode_.data(); }
     const ConstPool* const_pool() const { return const_pool_.get(); }
@@ -51,12 +45,19 @@ public:
     bool lookup_method (const std::string_view name, lpcvm::Execution* entry) const;
     const VirtualTable::Binding& get_method(std::size_t index) const;
 
+    struct Inheritance {
+        std::shared_ptr<ObjectClass> parent;
+        SymbolSignature signature{};
+        std::optional<std::size_t> variable_base; // unset until state layout
+    };
+    std::size_t num_inherits() const { return inherits_.size(); }
+    const Inheritance& get_inherit(std::size_t index) const { return inherits_.at(index); }
     void inherit_from(std::shared_ptr<ObjectClass> parent);
 
 private:
     friend class LpcCompiler;
     std::vector<uint8_t> bytecode_;
-    std::vector<std::shared_ptr<ObjectClass>> inherits_;
+    std::vector<Inheritance> inherits_;
     std::vector<lpcvm::ObjectRef> mounts_;
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;

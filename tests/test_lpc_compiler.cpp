@@ -192,6 +192,66 @@ TEST(LpcCompilerTest, BytecodeGeneration) {
     EXPECT_EQ(std::get<uint32_t>(stack.top()), 579);
 }
 
+TEST(LpcCompilerTest, RetainsDirectInheritanceSlotsAndModifiers) {
+    std::shared_ptr<ObjectClass> program;
+    {
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(R"(
+            inherit "/std/" "base";
+            int f() { return 1; }
+            private inherit "/std/base" => First;
+            public nomask inherit "other" => Second;
+        )"));
+        ASSERT_NE(compiler.get_globals()->lookup("First"), nullptr);
+        ASSERT_NE(compiler.get_globals()->lookup("Second"), nullptr);
+        EXPECT_EQ(std::get<uint32_t>(*compiler.get_globals()->lookup("First")->value), 1u);
+        EXPECT_EQ(std::get<uint32_t>(*compiler.get_globals()->lookup("Second")->value), 2u);
+        program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+    }
+
+    ASSERT_EQ(program->num_inherits(), 3u);
+    const auto& first = program->get_inherit(0);
+    const auto& second = program->get_inherit(1);
+    const auto& third = program->get_inherit(2);
+    EXPECT_FALSE(first.signature.b.is_private);
+    EXPECT_TRUE(second.signature.b.is_private);
+    EXPECT_TRUE(third.signature.b.is_public);
+    EXPECT_TRUE(third.signature.b.is_nomask);
+    for (std::size_t i = 0; i < program->num_inherits(); ++i) {
+        EXPECT_FALSE(program->get_inherit(i).parent);
+        EXPECT_FALSE(program->get_inherit(i).variable_base.has_value());
+    }
+    EXPECT_THROW(program->num_variables_inheriting(), std::runtime_error);
+    EXPECT_THROW(lpcvm::create_shared<LpcObject>(std::make_shared<ManagedRuntime>(), program),
+                 std::runtime_error);
+}
+
+TEST(LpcCompilerTest, RejectsContradictoryInheritanceVisibility) {
+    for (const auto* source : {R"(public private inherit "base";)",
+                               R"(private public inherit "base" => Base;)"}) {
+        LpcCompiler compiler;
+        EXPECT_FALSE(compiler.parse(source));
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find("Contradictory inheritance visibility"),
+                  std::string::npos);
+    }
+}
+
+TEST(LpcCompilerTest, RepeatedParentsKeepIndependentState) {
+    auto ancestor = std::make_shared<ObjectClass>(2);
+    auto parent = std::make_shared<ObjectClass>(3);
+    parent->inherit_from(ancestor);
+    ObjectClass child(1);
+    child.inherit_from(parent);
+    child.inherit_from(parent);
+    ASSERT_EQ(child.num_inherits(), 2u);
+    EXPECT_EQ(child.get_inherit(0).parent, parent);
+    EXPECT_EQ(child.get_inherit(1).parent, parent);
+    EXPECT_EQ(child.num_variables_inheriting(), 11u);
+    EXPECT_THROW(child.inherit_from(nullptr), std::invalid_argument);
+}
+
 TEST(LpcCompilerTest, MappingAggregation) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;

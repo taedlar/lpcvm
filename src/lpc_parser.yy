@@ -479,6 +479,8 @@ inheritance
     | type_modifier_list inheritance_decl
         {
             auto inheritance = std::move(std::get<AST::Inheritance>($2.node));
+            if ($1.b.is_public && $1.b.is_private)
+                throw parse_error("Contradictory inheritance visibility modifiers", yyscanner);
             inheritance.signature.value |= $1.value;
             if (auto* resource = std::get_if<AST::ResourceDecl>(&inheritance.res_decl->node))
                 resource->entry->signature.value |= $1.value;
