@@ -54,6 +54,7 @@
     X(F_ENTER_USING) \
     X(F_EXIT_USING) \
     X(F_LOAD_USING) \
+    X(F_CALL_OTHER) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -63,6 +64,9 @@
 /// F_LOAD_USING pushes the innermost retained module context for a native call.
 /// F_CALL_NATIVE consumes [module name or object, method name, arguments...] and pushes one result
 /// (void for a native method returning no values). Operand is the total slot count.
+/// F_CALL_OTHER consumes [LPC object, shared method name, arguments...].
+/// Operand is the total slot count, optionally ORed with CALL_KEYWORDS.
+/// Returns one expression value (void when the method returns no values).
 /// F_COPY duplicates the value at the given depth (zero is the top).
 /// F_ROTATE rotates the top argument values one position left.
 /// F_LOAD_INDEX: [container, index] -> [value] (0), or [container, index, value] (1).
@@ -73,7 +77,8 @@
 /// F_STR_FINISH_LOCAL moves the accumulator into an LpcBuffer local and pushes the local's reference.
 /// F_ADJUST_ARGS normalizes the entry frame to its argument count by padding or discarding arguments.
 /// With ARGS_VARARG, its final slot receives a mapping of keyword and surplus positional arguments.
-/// F_CALL with CALL_KEYWORDS has a keyword mapping as its final actual argument.
+/// F_CALL / F_CALL_OTHER with CALL_KEYWORDS have a keyword mapping as their final actual argument.
+/// Bytecode calls returning no values supply one void expression value to their caller.
 /// F_JUMP adds its argument to the program counter (relative to the next instruction).
 /// F_JUMP_IF_FALSE pops the top of the stack and jumps only if the value is false (zero/void).
 /// F_JUMP_IF_FALSE_OR_POP / F_JUMP_IF_TRUE_OR_POP peek the top of the stack: if it is false / true, jump and

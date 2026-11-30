@@ -12,9 +12,11 @@
  * \brief Represents the virtual table for a runtime class, managing method
  * bindings and enabling dynamic dispatch.
  *
- * The virtual table contains only non-private method bindings.
- * Private methods, variables, and constants are resolved to indices at compile time.
+ * Public lookup filters private methods. Static lookup can include private local
+ * definitions; ObjectClass applies the shared inheritance traversal to this table.
  */
+class ObjectClass;
+
 class VirtualTable {
 public:
     VirtualTable(std::shared_ptr<ConstPool> name_pool) : name_pool_(std::move(name_pool)) {}
@@ -29,6 +31,8 @@ public:
         int32_t bytecode_offset;
         uint32_t bytecode_length;
         uint32_t num_mounts{0}; // peak number of lexical mount descriptors per call
+        const ObjectClass* program{nullptr}; // implementation, retained by the inheritance graph
+        int32_t variable_base{0}; // relative state offset from the binding's owning class
     };
 
     using Binding = binding_s;
@@ -40,13 +44,13 @@ public:
     }
 
     /**
-     * \brief Looks up a method binding by its name (binary search).
+     * \brief Looks up a local method binding by its name (binary search).
      *
      * \param name The name of the method to look up.
      * \param out_binding A reference to a Binding object where the result will be stored if found.
      * \return true if the method is found, false otherwise.
      */
-    bool lookup (const std::string_view name, Binding& out_binding) const;
+    bool lookup (const std::string_view name, Binding& out_binding, bool include_private = false) const;
 
     /**
      * \brief Binds a method to a specific index in the static bindings.

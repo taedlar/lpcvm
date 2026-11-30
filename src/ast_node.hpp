@@ -151,6 +151,7 @@ namespace AST {
     struct FunctionCall {
         std::shared_ptr<SymbolTable::Entry> entry; // the function being called
         std::unique_ptr<ASTNode> arguments; // List
+        std::string inheritance_alias; // optional lexical direct-parent selector
     };
     struct ResourceAcquire {
         std::shared_ptr<SymbolTable::Entry> res_entry; // Resource entry

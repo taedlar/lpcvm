@@ -51,10 +51,12 @@ public:
      * without the sandbox being responsible for their lifetime.
      */
     ObjectHandle load_object (const PathType &path);
+    std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name) override;
     ObjectHandle clone_object (ObjectHandle obj);
 
 private:
     PathType mudlib_root_;
+    std::vector<PathType> loading_blueprints_;
 };
 
 } // namespace lpcvm

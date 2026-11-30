@@ -140,6 +140,11 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
         return lpcvm::ObjectHandle(obj_ref->second);
     }
 
+    // Select a blueprint generation before compilation binds inherited calls.
+    // Override for loading, policy rejection, or substitution. The default uses
+    // the program of an already registered LPC object.
+    virtual std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name);
+
     /**
      * @brief Destruct an object by its handle. Removes it from the runtime's object table.
      */

@@ -44,15 +44,19 @@ public:
 
     bool lookup_method (const std::string_view name, lpcvm::Execution* entry) const;
     const VirtualTable::Binding& get_method(std::size_t index) const;
+    // Static lookup admits this class's private methods and private direct edges.
+    // Parent lookup always uses only the parent's public interface.
+    bool resolve_method(std::string_view name, VirtualTable::Binding& binding,
+                        bool static_lookup = false, std::optional<std::size_t> slot = {}) const;
 
     struct Inheritance {
         std::shared_ptr<ObjectClass> parent;
         SymbolSignature signature{};
-        std::optional<std::size_t> variable_base; // unset until state layout
+        int32_t variable_base = -1; // negative means unset until state layout
     };
     std::size_t num_inherits() const { return inherits_.size(); }
     const Inheritance& get_inherit(std::size_t index) const { return inherits_.at(index); }
-    void inherit_from(std::shared_ptr<ObjectClass> parent);
+    void inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature = {});
 
 private:
     friend class LpcCompiler;

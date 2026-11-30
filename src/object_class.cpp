@@ -5,6 +5,8 @@
 #include "vm_executor.hpp"
 #include "object_class.hpp"
 #include <iterator>
+#include <functional>
+#include <set>
 
 void ObjectClass::set_source_location(std::size_t bytecode_offset, ConstPool::IndexType file_name, ConstPool::IndexType func_name, int lineno, int column) {
     if (!const_pool_)
@@ -49,28 +51,78 @@ std::size_t ObjectClass::num_variables_inheriting() const {
     for (const auto& inheritance : inherits_) {
         if (!inheritance.parent)
             throw std::runtime_error("Inheritance parent has not been resolved");
-        total += inheritance.parent->num_variables_inheriting();
+        const auto count = inheritance.parent->num_variables_inheriting();
+        if (total > INT32_MAX || count > INT32_MAX - total)
+            throw std::length_error("Inherited state exceeds int32_t offsets");
+        total += count;
     }
     return total;
 }
 
-void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent) {
+void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature) {
     if (!parent)
         throw std::invalid_argument("Inheritance parent must not be null");
+    std::set<const ObjectClass*> ancestry{this};
+    std::function<void(const ObjectClass*)> validate = [&](const ObjectClass* program) {
+        if (!ancestry.insert(program).second)
+            throw std::runtime_error("Cyclic inheritance");
+        for (const auto& edge : program->inherits_) {
+            if (!edge.parent)
+                throw std::runtime_error("Inheritance parent has not been resolved");
+            validate(edge.parent.get());
+        }
+        ancestry.erase(program);
+    };
+    validate(parent.get());
+    const auto base = num_variables_inheriting();
+    const auto count = parent->num_variables_inheriting();
+    if (base > INT32_MAX || count > INT32_MAX - base)
+        throw std::length_error("Inherited state exceeds int32_t offsets");
     Inheritance inheritance;
+    inheritance.signature = signature;
+    inheritance.variable_base = static_cast<int32_t>(base);
     inheritance.parent = std::move(parent);
     inherits_.push_back(std::move(inheritance));
 }
 
+bool ObjectClass::resolve_method(std::string_view name, VirtualTable::Binding& binding,
+                                 bool static_lookup, std::optional<std::size_t> slot) const {
+    if (!slot && virtual_table_ && virtual_table_->lookup(name, binding, static_lookup)) {
+        binding.program = this;
+        binding.variable_base = 0;
+        return true;
+    }
+    const auto search_parent = [&](std::size_t index) {
+        const auto& edge = inherits_.at(index);
+        if (!static_lookup && edge.signature.b.is_private)
+            return false;
+        if (!edge.parent || edge.variable_base < 0)
+            throw std::runtime_error("Inheritance has not been resolved");
+        if (!edge.parent->resolve_method(name, binding))
+            return false;
+        if (binding.variable_base > INT32_MAX - edge.variable_base)
+            throw std::length_error("Inherited state exceeds int32_t offsets");
+        binding.variable_base += edge.variable_base;
+        binding.inheriting = static_cast<int32_t>(index);
+        return true;
+    };
+    if (slot)
+        return search_parent(*slot);
+    for (std::size_t i = inherits_.size(); i > 0; --i)
+        if (search_parent(i - 1))
+            return true;
+    return false;
+}
+
 bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* entry) const {
     VirtualTable::Binding out_binding;
-    if (virtual_table_ && virtual_table_->lookup(name, out_binding)) {
+    if (resolve_method(name, out_binding)) {
         if (entry) {
-            entry->start_ = bytecode_.data() + out_binding.bytecode_offset;
+            entry->start_ = out_binding.program->bytecode() + out_binding.bytecode_offset;
             entry->end_ = entry->start_ + out_binding.bytecode_length;
-            entry->prog_ = this;
+            entry->prog_ = out_binding.program;
             entry->num_mounts_ = out_binding.num_mounts;
-            entry->var0_ = 0; // TODO: lookup inheritance mapping of globals
+            entry->var0_ = out_binding.variable_base;
         }
         return true;
     }

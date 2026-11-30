@@ -292,13 +292,20 @@ public:
         std::size_t ubp;            // base of this function's lexical using contexts
         const uint8_t* start;       // start of the bytecode segment
         const uint8_t* end;         // end of the bytecode segment
-        lpcvm::ObjectHandle obj;    // handle to the current object
+        lpcvm::ObjectRef obj;       // retain the caller while another object executes
+        const ObjectClass* prog;
+        ObjectState* self;
+        std::shared_ptr<ManagedRuntime> fabric;
+        std::size_t call_slots;     // operands before the first argument (1 local, 2 remote)
     };
 
     void push(const uint8_t* pc, std::size_t fp, std::size_t vbp, std::size_t mbp,
-              const uint8_t* start, const uint8_t* end, lpcvm::ObjectHandle obj,
-              std::size_t ubp = 0) {
-        stack_.push_back({pc, fp, vbp, mbp, ubp, start, end, obj});
+              const uint8_t* start, const uint8_t* end, lpcvm::ObjectRef obj,
+              std::size_t ubp = 0, const ObjectClass* prog = nullptr,
+              ObjectState* self = nullptr, std::shared_ptr<ManagedRuntime> fabric = {},
+              std::size_t call_slots = 1) {
+        stack_.push_back({pc, fp, vbp, mbp, ubp, start, end, obj, prog, self,
+                          std::move(fabric), call_slots});
     }
 
     void pop() {

@@ -691,6 +691,64 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             VM_DISPATCH();
         }
 
+        VM_HANDLER(F_CALL_OTHER) {
+            if (string_active)
+                throw std::runtime_error("Cannot call with an active string accumulator");
+            if (pc >= end_)
+                throw std::runtime_error("Missing remote call argument count");
+            oparg = (extended_arg << 8) | *pc++;
+            entry_keywords = (oparg & oparg::CALL_KEYWORDS) != 0;
+            oparg &= ~oparg::CALL_KEYWORDS;
+            if (oparg < 2 || fp > stack.size() || oparg > stack.size() - fp ||
+                (entry_keywords && oparg < 3))
+                throw std::runtime_error("Invalid remote call argument count");
+            {
+                if (entry_keywords) {
+                    const auto* mapping = std::get_if<LpcMappingRef>(&stack.top());
+                    if (!mapping || !*mapping)
+                        throw std::runtime_error("Expected a keyword argument mapping");
+                }
+                const auto base = stack.size() - oparg;
+                ObjectRef object;
+                if (const auto* reference = std::get_if<ObjectRef>(&stack[base]))
+                    object = *reference;
+                else if (const auto* handle = std::get_if<ObjectHandle>(&stack[base]))
+                    object = handle->lock();
+                if (!object)
+                    throw std::runtime_error("Remote call requires an LPC object");
+                auto* target = dynamic_cast<LpcObject*>(&*object);
+                if (!target || !target->program())
+                    throw std::runtime_error("Remote call requires an LPC program");
+                const auto* name = std::get_if<LpcStringRef>(&stack[base + 1]);
+                if (!name || !*name)
+                    throw std::runtime_error("Remote call requires a shared method name");
+                Execution callee(target->retain_fabric());
+                if (!callee.fabric_)
+                    throw std::runtime_error("Remote call requires a live fabric");
+                if (!target->program()->lookup_method((*name)->view(), &callee))
+                    throw std::runtime_error("Remote method not found: " + std::string((*name)->view()));
+                callee.obj_ref_ = std::move(object);
+                callee.self_ = target->state();
+                const auto mount_base = mounts.size();
+                if (callee.num_mounts_ > mounts.max_size() - mount_base)
+                    throw std::length_error("Mount stack size out of range");
+                mounts.resize(mount_base + callee.num_mounts_);
+                control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
+                             prog_, self_, fabric_, 2);
+                using_base = using_contexts.size();
+                mnt0_ = mount_base;
+                fp = base + 2;
+                pc = start_ = callee.start_;
+                end_ = callee.end_;
+                prog_ = callee.prog_;
+                self_ = callee.self_;
+                var0_ = callee.var0_;
+                fabric_ = std::move(callee.fabric_);
+                obj_ref_ = std::move(callee.obj_ref_);
+            }
+            VM_DISPATCH_ENTRY();
+        }
+
         VM_HANDLER(F_CALL) {
             if (string_active)
                 throw std::runtime_error("Cannot call with an active string accumulator");
@@ -714,10 +772,14 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             if (binding.num_mounts > mounts.max_size() - mount_base)
                 throw std::length_error("Mount stack size out of range");
             mounts.resize(mount_base + binding.num_mounts);
-            control.push(pc, fp, var0_, mnt0_, start_, end_, lpcvm::ObjectHandle(obj_ref_), using_base); // save the current execution context on the return stack
+            control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
+                         prog_, self_, fabric_);
             using_base = using_contexts.size();
             mnt0_ = mount_base;
             fp = stack.size() - oparg + 1; // set the frame pointer for the new function call (fp -> first argument)
+            var0_ += binding.variable_base;
+            if (binding.program)
+                prog_ = binding.program;
             pc = start_ = prog_->bytecode() + binding.bytecode_offset;
             end_ = start_ + binding.bytecode_length;
             VM_DISPATCH_ENTRY();
@@ -764,8 +826,14 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             oparg = pc ? (extended_arg << 8) | *pc++ : 0; // number of return values on the stack
             if (oparg > stack.size() || stack.size() - oparg < fp)
                 throw std::runtime_error("Stack underflow on return");
-            if (control.size() > entry_frame)
-                fp--; // if we are returning from F_CALL, adjust the frame pointer accordingly
+            if (control.size() > entry_frame) {
+                const auto slots = control.top().call_slots;
+                if (fp < slots)
+                    throw std::runtime_error("Invalid call frame");
+                if (slots == 2 && oparg > 1)
+                    throw std::runtime_error("Invalid remote method result count");
+                fp -= slots;
+            }
             stack.pop_i(fp, stack.size() - oparg - fp); // clean up the stack for the current frame
 
             mounts.resize(mnt0_); // release this call's lexical mount descriptors
@@ -781,7 +849,12 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             using_base = control.top().ubp;
             start_ = control.top().start;
             end_ = control.top().end;
-            obj_ref_ = control.top().obj.lock();
+            if (oparg == 0)
+                stack.push_n(1);
+            obj_ref_ = control.top().obj;
+            prog_ = control.top().prog;
+            self_ = control.top().self;
+            fabric_ = control.top().fabric;
             control.pop();
             VM_DISPATCH();
         }

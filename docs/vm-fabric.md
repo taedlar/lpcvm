@@ -123,6 +123,13 @@ The host must prevent concurrent filesystem changes between validation and
 access; this is not an OS-level filesystem jail.
 
 `load_object()` compiles an LPC source file and registers it as a blueprint object.
+The compiler asks `resolve_inheritance()` to select each parent before binding
+methods. `ManagedRuntime` resolves registered LPC objects by name; hosts may
+override this hook for policy checks or substitution. `Sandbox` normalizes the
+path under its mudlib root, adds `.lpc` when no extension is supplied, and loads
+a missing parent. Recursive loading cycles and cyclic selected blueprint graphs
+are rejected. Each compiled child retains the selected parent generations.
+
 `clone_object()` creates a new instance from an existing blueprint, sharing its
 `ObjectClass` but with separate state. Both operations register the object in the
 inherited object table from `ManagedRuntime`.

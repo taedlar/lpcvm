@@ -379,12 +379,15 @@ TEST(LpcParserTest, NonemptyDeclarationPrefixes) {
 }
 
 TEST(LpcParserTest, InheritanceUsesResourceDeclarationsOnlyForExplicitAliases) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    LpcObject::create(fabric, "/std/parent", std::make_shared<ObjectClass>());
     for (bool aliased : {false, true}) {
         for (bool modified : {false, true}) {
             const std::string source = std::string(modified ? "public nomask " : "") +
                 "inherit " + "\"/std/\" \"parent\" " + (aliased ? "=> base::parent;" : ";");
             SCOPED_TRACE(source);
             LpcCompiler compiler;
+            compiler.use_fabric(fabric);
             ASSERT_TRUE(compiler.parse(source));
             const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
             ASSERT_EQ(defs.size(), 1u);
@@ -494,7 +497,7 @@ TEST(LpcParserTest, ErrorsIncludeCurrentSourceLine) {
 }
 
 TEST(LpcParserTest, OptionalFunctionCallPrefixes) {
-    for (const auto* prefix : {"", ".", "->", "::"}) {
+    for (const auto* prefix : {"", "->", "::"}) {
         SCOPED_TRACE(prefix);
         LpcCompiler compiler;
         ASSERT_TRUE(compiler.parse(std::string("int f(); void g(int x) { ")
@@ -512,7 +515,7 @@ TEST(LpcParserTest, OptionalFunctionCallPrefixes) {
         ASSERT_NE(call.acquisition, nullptr);
         const auto& acquisition = std::get<AST::ResourceAcquire>(call.acquisition->node);
         EXPECT_EQ(acquisition.res_name_idx, compiler.get_consts()->find("f")); // resource name is interned in the constants table
-        EXPECT_EQ(acquisition.context, *prefix == '.' ? AST::ResourceAcquire::Context::INHERITANCE :
+        EXPECT_EQ(acquisition.context,
             *prefix == '-' ? AST::ResourceAcquire::Context::OBJECT : AST::ResourceAcquire::Context::MODULE);
         const auto& arguments = std::get<AST::List>(call.arguments->node).elts;
         ASSERT_EQ(arguments.size(), 2);
@@ -669,7 +672,9 @@ TEST(LpcParserTest, MountSlotsAreBoundBeforeParsingNestedBodies) {
 
 TEST(LpcParserTest, MountSlotsOverlayScopesRelativeToEachFunction) {
     LpcCompiler compiler;
-    compiler.use_fabric(mount_test_fabric({"global", "late"}));
+    auto fabric = mount_test_fabric({"global", "late"});
+    LpcObject::create(fabric, "base", std::make_shared<ObjectClass>());
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         mount ("global" => Global);
         void f() {
@@ -719,7 +724,10 @@ TEST(LpcParserTest, MountSlotsOverlayScopesRelativeToEachFunction) {
 
 TEST(LpcParserTest, MountCountsReserveImplicitSlotAndResetBetweenParses) {
     LpcCompiler compiler;
-    compiler.use_fabric(mount_test_fabric({"a", "named", "anonymous"}));
+    auto fabric = mount_test_fabric({"a", "named", "anonymous"});
+    for (const auto* name : {"b", "base", "other"})
+        LpcObject::create(fabric, name, std::make_shared<ObjectClass>());
+    compiler.use_fabric(fabric);
     for (const auto* source : {
         "mount (\"a\" => A); inherit \"b\" => B; int x; void f() {}",
         "mount (\"anonymous\"); int x; void f() {}",

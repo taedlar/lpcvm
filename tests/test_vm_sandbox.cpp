@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "config.hpp"
 #include "vm_sandbox.hpp"
+#include "vm_executor.hpp"
+#include "object_class.hpp"
 #include <gtest/gtest.h>
 #include <cerrno>
 #include <filesystem>
@@ -298,6 +300,31 @@ TEST_F(SandboxFileTest, LoadObjectUsesMudlibRoot) {
     auto sandbox = std::make_shared<Sandbox>(root);
     EXPECT_TRUE(sandbox->load_object("/std/player.lpc"));
     EXPECT_THROW(sandbox->load_object("../mudlib-other/secret"), std::runtime_error);
+}
+
+TEST_F(SandboxFileTest, LoadsInheritanceAndRejectsLoadingCycles) {
+    std::ofstream(root / "std/base.lpc") <<
+        "int f() { return 1; } int run() { return f(); } "
+        "int dynamic_run() { return self->f(); }";
+    std::ofstream(root / "std/player.lpc") <<
+        "inherit \"/std/base\"; int f() { return 2; }";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    auto object = sandbox->load_object("std/player.lpc").lock();
+    ASSERT_TRUE(object);
+    for (const auto& [method, expected] : {std::pair{"run", 1u}, {"dynamic_run", 2u}}) {
+        auto name = sandbox->make_shared_string(method);
+        DataStack stack;
+        ReturnStack control;
+        ASSERT_EQ((*object)->call_method(&*name, &stack, &control, 0), 1);
+        EXPECT_EQ(std::get<uint32_t>(stack.top()), expected);
+        EXPECT_TRUE(control.empty());
+    }
+    std::ofstream(root / "std/a.lpc") << "inherit \"/std/b\";";
+    std::ofstream(root / "std/b.lpc") << "inherit \"/std/a\";";
+    EXPECT_FALSE(sandbox->load_object("std/a.lpc"));
+    // Failed recursive loading must release its in-progress markers.
+    std::ofstream(root / "std/b.lpc") << "int f() { return 3; }";
+    EXPECT_TRUE(sandbox->load_object("std/a.lpc"));
 }
 
 TEST_F(SandboxFileTest, LoadedAndClonedObjectsObserveSharedFabric) {

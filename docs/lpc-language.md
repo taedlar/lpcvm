@@ -170,10 +170,12 @@ module; they do not fall back to the root EFUN namespace. Local unaliased mounts
 are not supported. Runtime policy substitution, LPC-module dispatch through a
 mount, and inheritance/object `using` contexts are not implemented.
 
-Code generation retains each inheritance declaration's modifiers and slot, but
-does not resolve its parent or lay out inherited state yet. Paths and aliases
-remain in the AST for compile-time resolution.
-Creating object state for a class with unresolved inheritance fails explicitly.
+Code generation resolves inheritance declarations through the fabric before
+binding method calls and assigns a separate state subtree to each direct slot.
+The default fabric selects an already registered LPC blueprint;
+`Sandbox` also loads missing parent sources under its mudlib root. Hosts can
+override `resolve_inheritance()` to reject or substitute a blueprint. A missing
+or invalid parent is a compilation error.
 
 Mount slots are separate from variable slots. Class slot 0 is reserved for the
 anonymous (implicit) mount. Named `mount` and `inherit` aliases receive slots in
@@ -212,8 +214,8 @@ policy-bound module for `::` calls within its block.
 ### Inheritance
 
 Inheritance lets an object blueprint acquire state and behavior from other
-blueprints. The following rules define the intended language design; inheritance
-loading, lookup, and dispatch are not yet fully implemented by the compiler.
+blueprints. Static calls and public dynamic dispatch use the same inheritance
+resolver, with the access rules below.
 
 #### Declarations and policy binding
 
@@ -305,6 +307,13 @@ For each name, the public virtual table uses the same local-first,
 reverse-parent, depth-first precedence, considering only public methods and
 crossing only public inheritance edges. Each selected entry identifies both
 the implementation and its inheritance path.
+
+The implementation searches each blueprint's local virtual-table names using
+`ObjectClass::resolve_method()`. Compile-time binding enables lexical access at
+the starting blueprint; recursive parent searches always use public access.
+Static bindings retain the implementation program and the selected path's
+relative state offset. Public runtime lookup uses the same traversal and
+returns the corresponding program and state offset.
 
 Static calls retain the binding established when their defining blueprint was
 compiled; inheriting that blueprint does not rebind its method bodies. `self`

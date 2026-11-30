@@ -268,9 +268,20 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                 [&](AST::Inheritance& inh) {
                     if (inh.inheriting_slot != prog->inherits_.size())
                         throw std::runtime_error("Inheritance slot out of order");
-                    ObjectClass::Inheritance inheritance;
-                    inheritance.signature = inh.signature;
-                    prog->inherits_.push_back(std::move(inheritance));
+                    const auto* resource = std::get_if<AST::ResourceDecl>(&inh.res_decl->node);
+                    std::string path;
+                    std::function<void(const ASTNode&)> append_path = [&](const ASTNode& node) {
+                        if (const auto* literal = std::get_if<AST::StringLiteral>(&node.node))
+                            path.append(prog->const_pool_->fetch_string(literal->idx)->view());
+                        else if (const auto* binary = std::get_if<AST::BinaryOp>(&node.node);
+                                 binary && binary->arg == oparg::ADD) {
+                            append_path(*binary->lhs);
+                            append_path(*binary->rhs);
+                        } else
+                            throw std::runtime_error("Inheritance requires a compile-time string path");
+                    };
+                    append_path(resource ? *resource->path : *inh.res_decl);
+                    prog->inherit_from(fabric_->resolve_inheritance(path), inh.signature);
                 },
                 [&](AST::Mount& mount) {
                     for (const auto& declaration : std::get<AST::List>(mount.res_decl->node).elts) {
@@ -324,11 +335,54 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                 throw std::runtime_error("Method not found in unaliased global mounts: " + std::string(name));
             imported_methods.emplace(name);
         };
-        lpcvm::Bytecode codegen(prog->bytecode_, prog.get(), options, import_method);
+        // Assign call slots while emitting, then bind after all local definitions exist.
+        // The same resolver supplies the public virtual interface at runtime.
+        std::map<std::pair<std::string, std::string>, uint32_t> calls;
+        const auto bind_method = [&](std::string_view name, std::string_view alias) {
+            const auto key = std::make_pair(std::string(name), std::string(alias));
+            auto found = calls.find(key);
+            if (found != calls.end())
+                return found->second;
+            const auto index = prog->virtual_table_->static_bindings_.size();
+            if (index > UINT32_MAX)
+                throw std::length_error("Too many method bindings");
+            prog->virtual_table_->static_bindings_.emplace_back();
+            calls.emplace(key, static_cast<uint32_t>(index));
+            return static_cast<uint32_t>(index);
+        };
+        lpcvm::Bytecode codegen(prog->bytecode_, prog.get(), options, import_method, bind_method);
         for (const auto& elt : prog_node.defs) {
             if (const auto* func_def = std::get_if<AST::FunctionDef>(&elt.node); func_def && func_def->body) {
                 LpcCompiler::FunctionBuilder func(*this, codegen, *prog->virtual_table_);
                 func.build(*func_def);
+            }
+        }
+        for (const auto& [key, index] : calls) {
+            const auto& [name, alias] = key;
+            std::optional<std::size_t> slot;
+            if (!alias.empty()) {
+                const auto entry = globals_->lookup(alias);
+                if (!entry || entry->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE)
+                    throw std::runtime_error("Unknown inheritance alias: " + alias);
+                slot = std::get<uint32_t>(*entry->value);
+            } else if (const auto entry = globals_->lookup(name);
+                       entry && !entry->signature.b.is_function) {
+                throw std::runtime_error("Expected a method: " + name);
+            }
+            VirtualTable::Binding binding;
+            if (!prog->resolve_method(name, binding, true, slot))
+                throw std::runtime_error("Method not found: " + (alias.empty() ? name : alias + "." + name));
+            prog->virtual_table_->bind(index, binding);
+        }
+        // A private local declaration cannot hide any inherited public interface,
+        // even if another parent would win the ordinary precedence search.
+        for (const auto& [name, entry] : globals_->symbols()) {
+            if (!entry->signature.b.is_function || !entry->signature.b.is_private)
+                continue;
+            for (std::size_t slot = 0; slot < prog->num_inherits(); ++slot) {
+                VirtualTable::Binding binding;
+                if (prog->resolve_method(name, binding, false, slot))
+                    throw std::runtime_error("Private method hides inherited public method: " + name);
             }
         }
         if (implicit_mount)
@@ -363,7 +417,7 @@ void LpcCompiler::FunctionBuilder::build(const AST::FunctionDef& func_def) {
     func_binding.signature = func_decl.entry->signature;
     func_binding.num_mounts = func_def.num_mounts;
     func_binding.signature.b.num_formal_params = num_formal_params;
-    func_binding.inheriting = -1; // or some appropriate default value indicating no inheritance
+    func_binding.inheriting = -1; // local implementation
     func_binding.bytecode_offset = codegen_.position(); // entry point of the function's bytecode
 
     // generate bytecode for the function body
@@ -374,7 +428,6 @@ void LpcCompiler::FunctionBuilder::build(const AST::FunctionDef& func_def) {
     // register function bindings
     vtable_.bind(func_idx, func_binding);
     if (name_idx != ConstPool::INVALID_INDEX) {
-        // TODO: Handle the case where the function has a name and should be added to the virtual table by name
         vtable_.emplace(name_idx, func_idx);
     }
 }

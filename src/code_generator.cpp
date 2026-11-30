@@ -415,8 +415,29 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             set_source_location(expr);
             emit(F_CALL_NATIVE, args.size() - keywords + (keywords != 0) + 2);
         },
+        [&](const AST::CallOther& call) {
+            emit_expression(*call.object);
+            emit(F_CONST_STR, call.method_name_idx);
+            const auto& args = std::get<AST::List>(call.arguments->node).elts;
+            std::size_t keywords = 0;
+            for (const auto& arg : args) {
+                if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
+                    emit(F_CONST_STR, keyword->idx);
+                    emit_expression(*keyword->value);
+                    ++keywords;
+                } else {
+                    emit_expression(arg);
+                }
+            }
+            if (keywords)
+                emit(F_AGGREGATE_MAPPING, keywords);
+            set_source_location(expr);
+            emit(F_CALL_OTHER, (args.size() - keywords + 2 + (keywords != 0)) |
+                (keywords ? oparg::CALL_KEYWORDS : 0));
+        },
         [&](const AST::FunctionCall& func_call) {
-            auto func_idx = std::get<uint32_t>(*func_call.entry->value);
+            auto func_idx = bind_method_ ? bind_method_(func_call.entry->name, func_call.inheritance_alias)
+                : std::get<uint32_t>(*func_call.entry->value);
             emit(F_PUSH_FUNC, func_idx);
             const auto& args = std::get<AST::List>(func_call.arguments->node);
             std::size_t keywords = 0;

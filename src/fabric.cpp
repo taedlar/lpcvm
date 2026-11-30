@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "config.hpp"
+#include "object_class.hpp"
 #include "fabric.hpp"
 #include <algorithm>
+
+std::shared_ptr<ObjectClass> ManagedRuntime::resolve_inheritance(std::string_view name) {
+    const auto object = find_object(name).lock();
+    const auto* blueprint = object ? dynamic_cast<LpcObject*>(&**object) : nullptr;
+    if (!blueprint || !blueprint->program())
+        throw std::runtime_error("Inheritance blueprint not found: " + std::string(name));
+    return blueprint->program();
+}
 
 ManagedRuntime::~ManagedRuntime() {
     // External container references can outlive the runtime.

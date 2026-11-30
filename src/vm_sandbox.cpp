@@ -8,6 +8,7 @@
 #include <utility>
 #include <cerrno>
 #include <stdexcept>
+#include <algorithm>
 
 using namespace lpcvm;
 
@@ -51,6 +52,14 @@ ObjectHandle Sandbox::load_object (const PathType &path) {
     using namespace lpcvm::detail;
     auto fabric = shared_from_this();
     const auto canonical_path = canonicalize_object_path(path, mudlib_root_);
+    if (std::find(loading_blueprints_.begin(), loading_blueprints_.end(),
+                  canonical_path.local_path) != loading_blueprints_.end())
+        throw std::runtime_error("Cyclic blueprint loading: " + path.string());
+    loading_blueprints_.push_back(canonical_path.local_path);
+    struct LoadingGuard {
+        std::vector<PathType>& paths;
+        ~LoadingGuard() { paths.pop_back(); }
+    } loading_guard{loading_blueprints_};
     FILE* file = std::fopen(canonical_path.filesystem_path.string().c_str(), "r");
     if (!file) {
         throw std::runtime_error("Failed to open file: " + path.string());
@@ -72,6 +81,19 @@ ObjectHandle Sandbox::load_object (const PathType &path) {
         return ObjectHandle();
 
     return LpcObject::create(fabric, object_key(canonical_path.local_path), prog);
+}
+
+std::shared_ptr<ObjectClass> Sandbox::resolve_inheritance(std::string_view name) {
+    PathType path(name);
+    if (!path.has_extension())
+        path += ".lpc";
+    const auto resolved = detail::canonicalize_object_path(path, mudlib_root_);
+    const auto key = object_key(resolved.local_path);
+    if (!find_object(key)) {
+        if (!load_object(resolved.local_path))
+            throw std::runtime_error("Failed to load inheritance: " + std::string(name));
+    }
+    return ManagedRuntime::resolve_inheritance(key);
 }
 
 ObjectHandle Sandbox::clone_object (ObjectHandle obj) {

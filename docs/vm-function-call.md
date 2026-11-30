@@ -14,11 +14,35 @@ Scenario | Caller | Callee | Description
 2. Push arguments
 3. `F_CALL`: push control frame, jump to begin of function bytecode
 
+Static method bindings identify an implementation program and a relative state
+offset. Inherited calls switch programs and add that offset to the current state
+base; return restores the caller's program and state base. `f()` and `Parent.f()`
+are resolved after all declarations have been collected, using the same
+inheritance resolver as public runtime lookup. A void bytecode call supplies a
+void expression value to its LPC caller; host-entered void methods still return
+zero results.
+
 ## `F_CALL_OTHER`
 1. Push object reference
 2. Push function name as shared string
 3. Push arguments
 4. `F_CALL_OTHER`: resolve remote function binding by name, push control frame, jump to begin of function bytecode
+
+`target->method(args)` evaluates the target once, then the arguments in source
+order. The target must be a live LPC object reference with a program and fabric;
+weak handles (including `self`) are locked for the duration of the call. The
+method name is emitted as a shared string. The operand counts the object,
+method name, and actual argument slots. `CALL_KEYWORDS` marks a trailing keyword
+mapping, with argument normalization following `F_CALL` conventions.
+
+The callee runs with its own program, state, and fabric. Call frames retain the
+caller and restore its context, including local mounts and lexical `using`
+contexts, on return. Both call operands and the callee's arguments and locals
+are removed, leaving one expression result; a void return becomes a void value.
+Invalid targets, missing methods, and malformed operands raise execution errors.
+Exceptions preserve the callee's source location and object. As with `F_CALL`,
+return frames remain available for inspection after an exception; callers must
+pop them or destroy the return stack to release their retained references.
 
 ## `F_CALL_NATIVE`
 1. Push resource descriptor (module name or object reference) and function name

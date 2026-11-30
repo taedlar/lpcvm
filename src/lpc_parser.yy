@@ -287,6 +287,8 @@ function_head
         }
     | storage_or_type opt_star L_IDENTIFIER
         {
+            if ($1.b.is_public && $1.b.is_private)
+                throw parse_error("Contradictory method visibility modifiers", yyscanner);
             $1.value |= $2.value;
             $1.b.is_function = 1; // mark as function
             $$ = std::make_shared<SymbolTable::Entry>($3, $1);
@@ -1040,7 +1042,6 @@ defined_id
             }
             $$ = entry;
         }
-    | defined_id '.' L_IDENTIFIER
     ;
 
 res_acquire
@@ -1050,8 +1051,6 @@ res_acquire
                 throw parse_error("Expected a resource type", @$, yyget_extra(yyscanner));
             ASSIGN_AST($$, @$, AST::ResourceAcquire{ std::move($1), yyget_extra(yyscanner)->consts->find_or_add($3), AST::ResourceAcquire::Context::MODULE });
         }
-    | '.' L_IDENTIFIER
-        { ASSIGN_AST($$, @$, AST::ResourceAcquire{ nullptr, yyget_extra(yyscanner)->consts->find_or_add($2), AST::ResourceAcquire::Context::INHERITANCE }); }
     | L_ARROW L_IDENTIFIER
         { ASSIGN_AST($$, @$, AST::ResourceAcquire{ nullptr, yyget_extra(yyscanner)->consts->find_or_add($2), AST::ResourceAcquire::Context::OBJECT }); }
     | L_COLON_COLON L_IDENTIFIER
@@ -1059,13 +1058,22 @@ res_acquire
     ;
 
 function_call
-    : defined_id '(' arg_list ')'
+    : L_IDENTIFIER '(' arg_list ')'
         {
             auto lpcc = yyget_extra(yyscanner);
-            if (!$1)
-                throw parse_error("Function not found", @$, yyget_extra(yyscanner));
-            $1->signature.b.referenced = 1; // mark the function as referenced
-            ASSIGN_AST($$, @$, AST::FunctionCall{ std::move($1), std::make_unique<ASTNode>(std::move($3)) });
+            auto entry = lpcc->current_scope->lookup($1);
+            if (entry && !entry->signature.b.is_function)
+                throw parse_error("Expected a method: " + $1, @$, lpcc);
+            if (!entry)
+                entry = std::make_shared<SymbolTable::Entry>($1, SymbolSignature{});
+            entry->signature.b.referenced = 1;
+            ASSIGN_AST($$, @$, AST::FunctionCall{ std::move(entry), std::make_unique<ASTNode>(std::move($3)), {} });
+        }
+    | L_IDENTIFIER '.' L_IDENTIFIER '(' arg_list ')'
+        {
+            auto entry = std::make_shared<SymbolTable::Entry>($3, SymbolSignature{});
+            ASSIGN_AST($$, @$, AST::FunctionCall{ std::move(entry),
+                std::make_unique<ASTNode>(std::move($5)), $1 });
         }
     | L_NEW '(' res_acquire ')' opt_init_list
         {
