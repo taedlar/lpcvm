@@ -524,7 +524,7 @@ TEST(LpcParserTest, OptionalFunctionCallPrefixes) {
     }
 }
 
-TEST(LpcParserTest, UsingRequiresAMountAlias) {
+TEST(LpcParserTest, UsingRequiresAMountOrInheritanceAlias) {
     LpcCompiler compiler;
     ASSERT_TRUE(compiler.parse(R"(
         void f() {
@@ -540,15 +540,27 @@ TEST(LpcParserTest, UsingRequiresAMountAlias) {
     ASSERT_NE(using_stmt.mount, nullptr);
     EXPECT_EQ(using_stmt.mount->name, "Module");
 
+    LpcCompiler inheritance;
+    ASSERT_TRUE(inheritance.parse(R"(
+        inherit "parent" => Parent;
+        int f() { using (Parent) return .call(); }
+    )"));
+    const auto& inherited_defs = std::get<AST::Program>(inheritance.get_ast()->node).defs;
+    const auto& inherited_body = std::get<AST::Block>(
+        std::get<AST::FunctionDef>(inherited_defs[1].node).body->node);
+    const auto& context = std::get<AST::Using>(
+        std::get<AST::List>(inherited_body.stmts->node).elts[0].node);
+    EXPECT_EQ(context.mount->resource_kind, SymbolTable::Entry::ResourceKind::INHERITANCE);
+
     for (const char* source : {
         "int f() { int value; using (value) ; }",
-        "inherit \"parent\" => Parent; int f() { using (Parent) ; }"
+        "int f() { object value; using (value) ; }"
     }) {
         SCOPED_TRACE(source);
         LpcCompiler invalid;
         EXPECT_FALSE(invalid.parse(source));
         ASSERT_FALSE(invalid.messages().empty());
-        EXPECT_NE(invalid.messages().back().text.find("using currently requires a mount alias"),
+        EXPECT_NE(invalid.messages().back().text.find("using requires a mount or inheritance alias"),
                   std::string::npos);
     }
 }

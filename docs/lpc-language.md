@@ -99,7 +99,7 @@ int send(string requested_channel) {
 }
 ```
 
-An explicit `using(Alias)` acquires the selected resource for its block, subject
+For mount aliases, `using(Alias)` acquires the selected resource for its block, subject
 to policy, and establishes the module context for non-prefixed `::` calls.
 `::method()` calls a method on that selected module. It does not search other
 mounts or fall through to the global EFUN context when the selected module lacks
@@ -168,7 +168,7 @@ requires a `NativeModule`, and holds a strong reference until the context exits.
 Unprefixed `::method()` calls in that context dispatch only through the held
 module; they do not fall back to the root EFUN namespace. Local unaliased mounts
 are not supported. Runtime policy substitution, LPC-module dispatch through a
-mount, and inheritance/object `using` contexts are not implemented.
+mount, and object `using` contexts are not implemented.
 
 Code generation resolves inheritance declarations through the fabric before
 binding method calls and assigns a separate state subtree to each direct slot.
@@ -270,8 +270,34 @@ method, an invalid call is an error; lookup does not retry another parent.
 
 `Parent.f()` applies the same recursive search to the selected parent's exposed
 methods, bypassing local methods and all sibling inheritance paths. It cannot
-access a private method of that parent. There is no implicit `.f()` shorthand;
-use an explicit alias to select a parent. `::` remains module-call syntax.
+access a private method of that parent. The `.f()` shorthand requires an
+inheritance `using` context; `::` remains module-call syntax.
+
+An inheritance alias can also select the lexical context for dot calls:
+
+```lpc
+inherit "/std/base" => Base;
+
+int run() {
+    using (Base) {
+        return .method();
+    }
+}
+```
+
+Within `using(Base)`, `.method(args)` binds exactly like `Base.method(args)`,
+including visibility, argument handling, and the selected inheritance path's
+state. Missing methods are compile-time errors; there is no fallback to local
+methods, sibling parents, or native mounts. Ordinary `method()` calls and
+explicit alias calls keep their usual lookup rules.
+
+Mount and inheritance `using` contexts may nest in either order. The innermost
+context determines the available shorthand: `.method()` requires an inheritance
+alias, and `::method()` requires a mount alias. A mismatched shorthand is a
+compile-time error. Leaving the statement restores the outer context. The
+selection is lexical and does not propagate to called functions.
+Inheritance contexts bind at compile time and require no runtime acquisition;
+inherited method bodies retain their original alias bindings.
 
 #### Visibility and private inheritance
 

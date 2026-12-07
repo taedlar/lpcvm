@@ -645,8 +645,9 @@ stmt
             auto lpcc = yyget_extra(yyscanner);
             const auto* variable = std::get_if<AST::Variable>(&$context.node);
             if (!variable || !variable->entry ||
-                variable->entry->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT)
-                throw parse_error("using currently requires a mount alias", yyscanner);
+                (variable->entry->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT &&
+                 variable->entry->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE))
+                throw parse_error("using requires a mount or inheritance alias", yyscanner);
             ASSIGN_AST($$, @$, AST::Using{
                 variable->entry,
                 std::make_unique<ASTNode>(std::move($body))
@@ -1051,6 +1052,8 @@ res_acquire
                 throw parse_error("Expected a resource type", @$, yyget_extra(yyscanner));
             ASSIGN_AST($$, @$, AST::ResourceAcquire{ std::move($1), yyget_extra(yyscanner)->consts->find_or_add($3), AST::ResourceAcquire::Context::MODULE });
         }
+    | '.' L_IDENTIFIER
+        { ASSIGN_AST($$, @$, AST::ResourceAcquire{ nullptr, yyget_extra(yyscanner)->consts->find_or_add($2), AST::ResourceAcquire::Context::INHERITANCE }); }
     | L_ARROW L_IDENTIFIER
         { ASSIGN_AST($$, @$, AST::ResourceAcquire{ nullptr, yyget_extra(yyscanner)->consts->find_or_add($2), AST::ResourceAcquire::Context::OBJECT }); }
     | L_COLON_COLON L_IDENTIFIER

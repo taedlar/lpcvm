@@ -387,6 +387,72 @@ TEST_F(InheritanceTest, RepeatedAndDiamondPathsKeepIndependentState) {
     }
 }
 
+TEST_F(InheritanceTest, UsingAliasesSelectStateAndRestoreNestedContexts) {
+    ASSERT_TRUE(compile("A", R"(
+        int value;
+        void set(int n) { value = n; }
+        int get() { return value; }
+        int sum(int a, int b) { return a + b; }
+        int options(int first, ...rest) { return first + rest[1] + rest["extra"]; }
+    )"));
+    ASSERT_TRUE(compile("B", "int own; inherit \"A\";"));
+    ASSERT_TRUE(compile("D", R"(
+        private inherit "B" => Left;
+        inherit "B" => Right;
+        int get() { return 100; }
+        int helper() { return get(); }
+        int run() {
+            int result;
+            using (Left) {
+                .set(10);
+                using (Right) { .set(20); result = .get(); }
+                result += .sum(.get(), Right.get());
+                result += .options(1, 2, extra = 3);
+                result += helper();
+            }
+            using (Right) return result + .get();
+        }
+    )"));
+    EXPECT_EQ(call("D", "run"), 176);
+    ASSERT_TRUE(compile("E", "inherit \"D\";"));
+    EXPECT_EQ(call("E", "run"), 176);
+}
+
+TEST_F(InheritanceTest, UsingDoesNotFallBackOrExposePrivateMethods) {
+    ASSERT_TRUE(compile("A", "private int hidden() { return 1; }"));
+    for (const auto* method : {"hidden", "missing"}) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(std::string(R"(
+            inherit "A" => Parent;
+            int missing() { return 2; }
+            int run() { using (Parent) return .)") + method + "(); }"));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find(std::string("Parent.") + method),
+                  std::string::npos);
+    }
+}
+
+TEST_F(InheritanceTest, ContextCallSyntaxMustMatchInnermostUsingAlias) {
+    ASSERT_TRUE(compile("A", "int value() { return 1; }"));
+    for (const auto* body : {
+        "return .value();",
+        "using (Parent) return ::value();",
+        "using (Parent) { } return .value();",
+        "mount (\"module\" => Module); using (Module) return .value();",
+        "mount (\"module\" => Module); using (Parent) using (Module) return .value();"
+    }) {
+        SCOPED_TRACE(body);
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(std::string(R"(inherit "A" => Parent; int run() { )") + body + " }"));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find("using context"), std::string::npos);
+    }
+}
+
 TEST_F(InheritanceTest, RejectsCyclesAndStateOffsetOverflow) {
     auto a = std::make_shared<ObjectClass>();
     auto b = std::make_shared<ObjectClass>();
@@ -444,7 +510,8 @@ TEST_F(InheritanceTest, InvalidDeclarationsAndBindingsFailExplicitly) {
         "inherit \"missing\";",
         "string path; inherit path => P;",
         "int f() { return P.missing(); }",
-        "int f() { return missing(); }"
+        "int f() { return missing(); }",
+        "int f() { return .g(); }"
     }) {
         LpcCompiler compiler;
         compiler.use_fabric(fabric);
@@ -452,11 +519,8 @@ TEST_F(InheritanceTest, InvalidDeclarationsAndBindingsFailExplicitly) {
         EXPECT_EQ(compiler.generate_code(), nullptr) << source;
         EXPECT_FALSE(compiler.messages().empty());
     }
-    for (const auto* source : {"private public int f() { return 1; }",
-                               "int f() { return .g(); }"}) {
-        LpcCompiler compiler;
-        EXPECT_FALSE(compiler.parse(source));
-    }
+    LpcCompiler compiler;
+    EXPECT_FALSE(compiler.parse("private public int f() { return 1; }"));
 }
 
 TEST(LpcCompilerTest, MappingAggregation) {

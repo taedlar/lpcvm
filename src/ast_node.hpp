@@ -55,7 +55,7 @@ namespace AST {
         std::unique_ptr<ASTNode> else_body; // optional else body
     };
     struct Using {
-        std::shared_ptr<SymbolTable::Entry> mount;
+        std::shared_ptr<SymbolTable::Entry> mount; // mount or inheritance alias
         std::unique_ptr<ASTNode> body;
     };
     struct Inheritance {
