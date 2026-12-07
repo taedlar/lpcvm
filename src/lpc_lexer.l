@@ -139,7 +139,7 @@ RAW_DELIMITER [\x21-\x27\x2a-\x5b\x5d-\x7e]{0,16}
 "const"         { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_const = 1}}, yyextra->location); }
 "auto"          { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_static = 0}}, yyextra->location); }
 "static"        { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_static = 1}}, yyextra->location); }
-"private"       { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_public = 0}}, yyextra->location); }
+"private"       { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_private = 1}}, yyextra->location); }
 "public"        { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_public = 1}}, yyextra->location); }
 "virtual"       { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_nomask = 0}}, yyextra->location); }
 "nomask"|"final" { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_nomask = 1}}, yyextra->location); }

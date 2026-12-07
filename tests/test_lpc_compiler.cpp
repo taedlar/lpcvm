@@ -192,6 +192,337 @@ TEST(LpcCompilerTest, BytecodeGeneration) {
     EXPECT_EQ(std::get<uint32_t>(stack.top()), 579);
 }
 
+TEST(LpcCompilerTest, RetainsDirectInheritanceSlotsAndModifiers) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto parent = std::make_shared<ObjectClass>(2);
+    LpcObject::create(fabric, "/std/base", parent);
+    LpcObject::create(fabric, "other", parent);
+    std::shared_ptr<ObjectClass> program;
+    {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(R"(
+            inherit "/std/" "base";
+            int f() { return 1; }
+            private inherit "/std/base" => First;
+            public nomask inherit "other" => Second;
+        )"));
+        ASSERT_NE(compiler.get_globals()->lookup("First"), nullptr);
+        ASSERT_NE(compiler.get_globals()->lookup("Second"), nullptr);
+        EXPECT_EQ(std::get<uint32_t>(*compiler.get_globals()->lookup("First")->value), 1u);
+        EXPECT_EQ(std::get<uint32_t>(*compiler.get_globals()->lookup("Second")->value), 2u);
+        program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+    }
+
+    ASSERT_EQ(program->num_inherits(), 3u);
+    const auto& first = program->get_inherit(0);
+    const auto& second = program->get_inherit(1);
+    const auto& third = program->get_inherit(2);
+    EXPECT_FALSE(first.signature.b.is_private);
+    EXPECT_TRUE(second.signature.b.is_private);
+    EXPECT_TRUE(third.signature.b.is_public);
+    EXPECT_TRUE(third.signature.b.is_nomask);
+    for (std::size_t i = 0; i < program->num_inherits(); ++i) {
+        EXPECT_EQ(program->get_inherit(i).parent, parent);
+        EXPECT_EQ(program->get_inherit(i).variable_base, i * 2);
+    }
+    EXPECT_EQ(program->num_variables_inheriting(), 6u);
+    EXPECT_NO_THROW(lpcvm::create_shared<LpcObject>(fabric, program));
+}
+
+TEST(LpcCompilerTest, RejectsContradictoryInheritanceVisibility) {
+    for (const auto* source : {R"(public private inherit "base";)",
+                               R"(private public inherit "base" => Base;)"}) {
+        LpcCompiler compiler;
+        EXPECT_FALSE(compiler.parse(source));
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find("Contradictory inheritance visibility"),
+                  std::string::npos);
+    }
+}
+
+TEST(LpcCompilerTest, RepeatedParentsKeepIndependentState) {
+    auto ancestor = std::make_shared<ObjectClass>(2);
+    auto parent = std::make_shared<ObjectClass>(3);
+    parent->inherit_from(ancestor);
+    ObjectClass child(1);
+    child.inherit_from(parent);
+    child.inherit_from(parent);
+    ASSERT_EQ(child.num_inherits(), 2u);
+    EXPECT_EQ(child.get_inherit(0).parent, parent);
+    EXPECT_EQ(child.get_inherit(1).parent, parent);
+    EXPECT_EQ(child.num_variables_inheriting(), 11u);
+    EXPECT_THROW(child.inherit_from(nullptr), std::invalid_argument);
+}
+
+class InheritanceTest : public ::testing::Test {
+protected:
+    std::shared_ptr<ManagedRuntime> fabric = std::make_shared<ManagedRuntime>();
+
+    std::shared_ptr<ObjectClass> compile(const std::string& name, const std::string& source) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        compiler.set_filename(name);
+        if (!compiler.parse(source)) {
+            ADD_FAILURE() << "Parse failed: " << source;
+            return {};
+        }
+        auto program = compiler.generate_code();
+        EXPECT_NE(program, nullptr) << (compiler.messages().empty() ? "" : compiler.messages().back().text);
+        if (program)
+            LpcObject::create(fabric, name, program);
+        return program;
+    }
+
+    int64_t call(std::string_view object_name, std::string_view method) {
+        auto object = fabric->find_object(object_name).lock();
+        if (!object)
+            throw std::runtime_error("Missing test object");
+        auto name = fabric->make_shared_string(method);
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        EXPECT_EQ((*object)->call_method(&*name, &stack, &control, 0), 1);
+        EXPECT_TRUE(control.empty());
+        return std::visit([](const auto& value) -> int64_t {
+            if constexpr (std::is_integral_v<std::decay_t<decltype(value)>>)
+                return value;
+            throw std::runtime_error("Expected an integer result");
+        }, stack.top());
+    }
+};
+
+TEST_F(InheritanceTest, StaticAndDynamicLookupUseReverseDepthFirstPrecedence) {
+    ASSERT_TRUE(compile("A", "int f() { return 2; }"));
+    ASSERT_TRUE(compile("B", "int f() { return 1; }"));
+    ASSERT_TRUE(compile("C", "inherit \"A\";"));
+    ASSERT_TRUE(compile("D", R"(
+        int unqualified() { return f(); }
+        int qualified() { return Left.f() * 10 + Right.f(); }
+        int dynamic() { return self->f(); }
+        inherit "B" => Left;
+        inherit "C" => Right;
+    )"));
+    EXPECT_EQ(call("D", "f"), 2);
+    EXPECT_EQ(call("D", "unqualified"), 2);
+    EXPECT_EQ(call("D", "qualified"), 12);
+    EXPECT_EQ(call("D", "dynamic"), 2);
+}
+
+TEST_F(InheritanceTest, StaticBodiesKeepBindingsAndSelfUsesCompleteReceiver) {
+    ASSERT_TRUE(compile("A", R"(
+        int run() { return f(); }
+        int dynamic_run() { return self->f(); }
+        int f() { return 1; }
+    )"));
+    ASSERT_TRUE(compile("D", "inherit \"A\"; int f() { return 2; }"));
+    EXPECT_EQ(call("D", "run"), 1);
+    EXPECT_EQ(call("D", "dynamic_run"), 2);
+    // Replacing a registration affects new generations, not existing bindings.
+    ASSERT_TRUE(compile("A", "int f() { return 9; }"));
+    ASSERT_TRUE(compile("E", "inherit \"A\";"));
+    EXPECT_EQ(call("D", "run"), 1);
+    EXPECT_EQ(call("E", "f"), 9);
+}
+
+TEST_F(InheritanceTest, PrivateEdgesAndMethodsAreLexical) {
+    ASSERT_TRUE(compile("A", R"(
+        private int hidden() { return 4; }
+        int f() { return hidden(); }
+    )"));
+    auto middle = compile("B", R"(
+        private inherit "A" => Parent;
+        int run() { return f() + Parent.f(); }
+    )");
+    ASSERT_TRUE(middle);
+    auto child = compile("D", "inherit \"B\"; int dynamic() { return self->run(); }");
+    ASSERT_TRUE(child);
+    EXPECT_EQ(call("D", "run"), 8);
+    EXPECT_EQ(call("D", "dynamic"), 8);
+    EXPECT_FALSE(middle->lookup_method("f", nullptr));
+    EXPECT_FALSE(child->lookup_method("f", nullptr));
+    EXPECT_FALSE(child->lookup_method("hidden", nullptr));
+    for (const auto* source : {
+        "inherit \"B\"; int bad() { return f(); }",
+        "inherit \"A\" => P; int bad() { return P.hidden(); }",
+        "inherit \"A\"; private int f() { return 0; }",
+        "inherit \"B\"; int bad() { return Parent.f(); }",
+        "int bad() { return absent(); }"
+    }) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(source));
+        EXPECT_EQ(compiler.generate_code(), nullptr) << source;
+    }
+    ASSERT_TRUE(compile("Private", R"(
+        private int hidden() { return 1; }
+        int dynamic() { return self->hidden(); }
+    )"));
+    EXPECT_THROW(call("Private", "dynamic"), std::runtime_error);
+}
+
+TEST_F(InheritanceTest, RepeatedAndDiamondPathsKeepIndependentState) {
+    ASSERT_TRUE(compile("A", R"(
+        int value;
+        void set(int n) { value = n; }
+        int get() { return value; }
+    )"));
+    ASSERT_TRUE(compile("B", "int own; inherit \"A\"; int read() { return get(); }"));
+    ASSERT_TRUE(compile("C", "int own; inherit \"A\";"));
+    for (const auto* parents : {"inherit \"A\" => Left; inherit \"A\" => Right;",
+                                "inherit \"B\" => Left; inherit \"C\" => Right;"}) {
+        auto program = compile("D", std::string(parents) + R"(
+            int own;
+            int run() {
+                own = 100;
+                Left.set(10);
+                Right.set(20);
+                return own + Left.get() + get() + self->get();
+            }
+        )");
+        ASSERT_TRUE(program);
+        EXPECT_EQ(call("D", "run"), 150);
+        if (program->num_variables_inheriting() == 5)
+            EXPECT_EQ(call("D", "read"), 10);
+    }
+}
+
+TEST_F(InheritanceTest, UsingAliasesSelectStateAndRestoreNestedContexts) {
+    ASSERT_TRUE(compile("A", R"(
+        int value;
+        void set(int n) { value = n; }
+        int get() { return value; }
+        int sum(int a, int b) { return a + b; }
+        int options(int first, ...rest) { return first + rest[1] + rest["extra"]; }
+    )"));
+    ASSERT_TRUE(compile("B", "int own; inherit \"A\";"));
+    ASSERT_TRUE(compile("D", R"(
+        private inherit "B" => Left;
+        inherit "B" => Right;
+        int get() { return 100; }
+        int helper() { return get(); }
+        int run() {
+            int result;
+            using (Left) {
+                .set(10);
+                using (Right) { .set(20); result = .get(); }
+                result += .sum(.get(), Right.get());
+                result += .options(1, 2, extra = 3);
+                result += helper();
+            }
+            using (Right) return result + .get();
+        }
+    )"));
+    EXPECT_EQ(call("D", "run"), 176);
+    ASSERT_TRUE(compile("E", "inherit \"D\";"));
+    EXPECT_EQ(call("E", "run"), 176);
+}
+
+TEST_F(InheritanceTest, UsingDoesNotFallBackOrExposePrivateMethods) {
+    ASSERT_TRUE(compile("A", "private int hidden() { return 1; }"));
+    for (const auto* method : {"hidden", "missing"}) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(std::string(R"(
+            inherit "A" => Parent;
+            int missing() { return 2; }
+            int run() { using (Parent) return .)") + method + "(); }"));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find(std::string("Parent.") + method),
+                  std::string::npos);
+    }
+}
+
+TEST_F(InheritanceTest, ContextCallSyntaxMustMatchInnermostUsingAlias) {
+    ASSERT_TRUE(compile("A", "int value() { return 1; }"));
+    for (const auto* body : {
+        "return .value();",
+        "using (Parent) return ::value();",
+        "using (Parent) { } return .value();",
+        "mount (\"module\" => Module); using (Module) return .value();",
+        "mount (\"module\" => Module); using (Parent) using (Module) return .value();"
+    }) {
+        SCOPED_TRACE(body);
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(std::string(R"(inherit "A" => Parent; int run() { )") + body + " }"));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find("using context"), std::string::npos);
+    }
+}
+
+TEST_F(InheritanceTest, RejectsCyclesAndStateOffsetOverflow) {
+    auto a = std::make_shared<ObjectClass>();
+    auto b = std::make_shared<ObjectClass>();
+    b->inherit_from(a);
+    EXPECT_THROW(a->inherit_from(b), std::runtime_error);
+    EXPECT_THROW(a->inherit_from(a), std::runtime_error);
+    EXPECT_EQ(a->num_inherits(), 0u);
+    auto huge = std::make_shared<ObjectClass>(static_cast<std::size_t>(INT32_MAX));
+    ObjectClass child(1);
+    EXPECT_THROW(child.inherit_from(huge), std::length_error);
+    EXPECT_EQ(child.num_inherits(), 0u);
+}
+
+TEST_F(InheritanceTest, InaccessibleCandidatesDoNotHideEarlierPublicParents) {
+    ASSERT_TRUE(compile("A", "int f() { return 1; }"));
+    ASSERT_TRUE(compile("B", "private int f() { return 9; }"));
+    ASSERT_TRUE(compile("C", "private inherit \"A\";"));
+    for (const auto* last : {"B", "C"}) {
+        ASSERT_TRUE(compile("D", std::string("inherit \"A\"; inherit \"") + last + R"(";
+            int run() { return f() + self->f(); }
+        )"));
+        EXPECT_EQ(call("D", "run"), 2);
+    }
+}
+
+TEST_F(InheritanceTest, PolicySelectsRetainedBlueprintBeforeLookup) {
+    struct PolicyRuntime : ManagedRuntime {
+        std::string selected = "actual";
+        std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view requested) override {
+            return ManagedRuntime::resolve_inheritance(requested == "requested" ? selected : requested);
+        }
+    };
+    auto policy = std::make_shared<PolicyRuntime>();
+    fabric = policy;
+    auto actual = compile("actual", "int state; int f() { return 7; }");
+    ASSERT_TRUE(actual);
+    auto child = compile("D", R"(
+        inherit "requested" => First;
+        inherit "requested" => Second;
+        int run() { return First.f() + f() + self->f(); }
+    )");
+    ASSERT_TRUE(child);
+    EXPECT_EQ(child->get_inherit(0).parent, actual);
+    EXPECT_EQ(child->get_inherit(1).parent, actual);
+    EXPECT_EQ(child->num_variables_inheriting(), 2u);
+    policy->selected = "replacement";
+    ASSERT_TRUE(compile("replacement", "int f() { return 9; }"));
+    ASSERT_TRUE(compile("E", "inherit \"requested\";"));
+    EXPECT_EQ(call("D", "run"), 21);
+    EXPECT_EQ(call("E", "f"), 9);
+}
+
+TEST_F(InheritanceTest, InvalidDeclarationsAndBindingsFailExplicitly) {
+    for (const auto* source : {
+        "inherit \"missing\";",
+        "string path; inherit path => P;",
+        "int f() { return P.missing(); }",
+        "int f() { return missing(); }",
+        "int f() { return .g(); }"
+    }) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(source));
+        EXPECT_EQ(compiler.generate_code(), nullptr) << source;
+        EXPECT_FALSE(compiler.messages().empty());
+    }
+    LpcCompiler compiler;
+    EXPECT_FALSE(compiler.parse("private public int f() { return 1; }"));
+}
+
 TEST(LpcCompilerTest, MappingAggregation) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
@@ -448,6 +779,78 @@ TEST(LpcCompilerTest, NestedFunctionCallsPassArgumentsAndReturnValues) {
     EXPECT_EQ(std::get<uint32_t>(stack.top()), 42);
     EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
     EXPECT_TRUE(control.empty());
+}
+
+TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
+    auto caller_fabric = std::make_shared<ManagedRuntime>();
+    auto callee_fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler callee_compiler;
+    ASSERT_TRUE(callee_compiler.parse(R"(
+        int value;
+        void set(int n) { value = n; }
+        int leaf() { return value; }
+        int get() { return leaf(); }
+        mapping collect(int first, ...rest) { return rest; }
+        string join(string text) { return text + "!"; }
+        int padded(int a, int b) { if (b) return b; return a; }
+    )"));
+    auto callee_program = callee_compiler.generate_code();
+    ASSERT_NE(callee_program, nullptr);
+    lpcvm::ObjectRef callee = lpcvm::create_shared<LpcObject>(callee_fabric, callee_program);
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int value;
+        int calls;
+        object select(object target) { calls += 1; return target; }
+        int local() { return 3; }
+        int run(object target) {
+            value = 20;
+            calls = 0;
+            select(target)->set(7);
+            return target->get() + local() + value + calls;
+        }
+        mapping keywords(object target) { return target->collect(7, 11, label = "ok"); }
+        string text(object target) { return target->join("hello" + " world") + "?"; }
+        int padded(object target) { return target->padded(8) + target->padded(1, 2, 99); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto caller = lpcvm::create_shared<LpcObject>(caller_fabric, program);
+    for (const auto* method : {"run", "keywords", "text", "padded"}) {
+        SCOPED_TRACE(method);
+        lpcvm::Execution code(caller_fabric);
+        ASSERT_TRUE(program->lookup_method(method, &code));
+        code.obj_ref_ = caller;
+        code.self_ = caller->state();
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{99});
+        stack.push(callee);
+        ASSERT_EQ(code.execute(control, stack, 1), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
+        EXPECT_TRUE(control.empty());
+        EXPECT_EQ(code.prog_, program.get());
+        EXPECT_EQ(code.self_, caller->state());
+        EXPECT_EQ(code.fabric_, caller_fabric);
+        EXPECT_EQ(code.obj_ref_, lpcvm::ObjectRef(caller));
+        if (std::string_view(method) == "run")
+            EXPECT_EQ(std::get<int64_t>(stack.top()), 31);
+        else if (std::string_view(method) == "text")
+            EXPECT_EQ(stack.top_string(), "hello world!?");
+        else if (std::string_view(method) == "padded")
+            EXPECT_EQ(std::get<uint32_t>(stack.top()), 10u);
+        else {
+            auto mapping = std::get<LpcMappingRef>(stack.top());
+            ASSERT_EQ(mapping->size(), 2u);
+            const auto* positional = mapping->find({SValue(uint32_t{1})});
+            ASSERT_NE(positional, nullptr);
+            EXPECT_EQ(std::get<uint32_t>(positional->value), 11u);
+            const auto* keyword = mapping->find({SValue(callee_fabric->make_shared_string("label"))});
+            ASSERT_NE(keyword, nullptr);
+            EXPECT_EQ(std::get<LpcStringRef>(keyword->value)->view(), "ok");
+        }
+    }
 }
 
 TEST(LpcCompilerTest, CallsNormalizeArgumentCountsBeforeAllocatingLocals) {

@@ -412,6 +412,101 @@ TEST(VMExecutorTest, KeywordCallRequiresMappingAndValidCount) {
     }
 }
 
+TEST(VMExecutorTest, RemoteCallReturnsToHostBytecodeWithoutAnObject) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("int value() { return 42; } void empty() {}"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::ObjectRef object = lpcvm::create_shared<LpcObject>(fabric, program);
+    const uint8_t bytecode[] = {F_CALL_OTHER, 2, F_RETURN, 1};
+    for (const auto* method : {"value", "empty"}) {
+        lpcvm::Execution code(bytecode, sizeof(bytecode));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{99});
+        stack.push(object);
+        stack.push(fabric->make_shared_string(method));
+        ASSERT_EQ(code.execute(control, stack, 2), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
+        if (std::string_view(method) == "value")
+            EXPECT_EQ(std::get<uint32_t>(stack.top()), 42u);
+        else
+            EXPECT_TRUE(std::holds_alternative<std::monostate>(stack.top()));
+        EXPECT_TRUE(control.empty());
+        EXPECT_EQ(code.prog_, nullptr);
+        EXPECT_EQ(code.self_, nullptr);
+        EXPECT_FALSE(code.fabric_);
+        EXPECT_FALSE(code.obj_ref_);
+    }
+}
+
+TEST(VMExecutorTest, RemoteCallRejectsInvalidOperands) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("int value() { return 1; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::ObjectRef object = lpcvm::create_shared<LpcObject>(fabric, program);
+    for (int scenario = 0; scenario < 11; ++scenario) {
+        SCOPED_TRACE(scenario);
+        std::vector<uint8_t> bytecode;
+        lpcvm::Bytecode generator(bytecode);
+        uint32_t count = 2;
+        if (scenario == 0) count = 1;
+        if (scenario == 1) count = 3;
+        if (scenario == 2) count |= oparg::CALL_KEYWORDS;
+        generator.emit(F_CALL_OTHER, count);
+        if (scenario == 3) bytecode.pop_back(); // missing operand
+        lpcvm::Execution code(bytecode.data(), bytecode.size());
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        if (scenario == 4) stack.push(int32_t{1});
+        else if (scenario == 5) stack.push(lpcvm::ObjectRef{});
+        else if (scenario == 6) stack.push(lpcvm::ObjectRef(lpcvm::create_shared<lpcvm::Object>(fabric)));
+        else if (scenario == 10) {
+            auto temporary = lpcvm::create_shared<LpcObject>(fabric, program);
+            stack.push(lpcvm::ObjectHandle(temporary));
+        } // the handle expires before dispatch
+        else stack.push(object);
+        if (scenario == 7) stack.push(int32_t{1});
+        else if (scenario == 8) stack.push_temp_string("value");
+        else stack.push(fabric->make_shared_string(scenario == 9 ? "missing" : "value"));
+        EXPECT_THROW(code.execute(control, stack, 2), lpcvm::Exception<std::runtime_error>);
+        EXPECT_TRUE(control.empty());
+    }
+}
+
+TEST(VMExecutorTest, RemoteCallExceptionRetainsCalleeAndCallerFrames) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.set_filename("remote.lpc");
+    ASSERT_TRUE(compiler.parse("int fail() { return 1 / 0; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::ObjectRef object = lpcvm::create_shared<LpcObject>(fabric, program);
+    const uint8_t bytecode[] = {F_CALL_OTHER, 2, F_RETURN, 1};
+    lpcvm::Execution code(bytecode, sizeof(bytecode));
+    lpcvm::ReturnStack control;
+    control.push(nullptr, 7, 0, 0, nullptr, nullptr, {});
+    lpcvm::DataStack stack;
+    stack.push(object);
+    stack.push(fabric->make_shared_string("fail"));
+    try {
+        code.execute(control, stack, 2);
+        FAIL() << "Expected remote exception";
+    } catch (const lpcvm::Exception<std::runtime_error>& error) {
+        EXPECT_EQ(error.party(), object);
+        EXPECT_EQ(error.source_file(), "remote.lpc");
+        EXPECT_EQ(error.func_name(), "fail");
+    }
+    ASSERT_EQ(control.size(), 2u);
+    EXPECT_EQ(control.top().call_slots, 2u);
+    control.pop();
+    EXPECT_EQ(control.top().fp, 7u);
+}
+
 TEST(VMExecutorTest, MissingArgumentIsVoid) {
     const uint8_t bytecode[] = {F_ADJUST_ARGS, 2, F_LOAD_LOCAL, 1, F_RETURN, 1};
     lpcvm::Execution code(bytecode, sizeof(bytecode));

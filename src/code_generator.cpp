@@ -161,17 +161,25 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         },
         [&](const AST::Using& using_stmt) {
             const auto& mount = using_stmt.mount;
-            if (!mount || mount->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT ||
-                !mount->value || !std::holds_alternative<uint32_t>(*mount->value))
-                throw std::runtime_error("Using requires a mounted resource alias");
-            const auto slot = std::get<uint32_t>(*mount->value);
-            emit(mount->signature.b.is_local ? F_LOAD_MOUNT : F_LOAD_GLOBAL_MOUNT, slot);
-            set_source_location(stmt);
-            emit(F_ENTER_USING);
-            ++using_depth_;
+            if (!mount || !mount->value || !std::holds_alternative<uint32_t>(*mount->value) ||
+                (mount->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT &&
+                 mount->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE))
+                throw std::runtime_error("Using requires a mount or inheritance alias");
+            const bool native = mount->resource_kind == SymbolTable::Entry::ResourceKind::MOUNT;
+            if (native) {
+                const auto slot = std::get<uint32_t>(*mount->value);
+                emit(mount->signature.b.is_local ? F_LOAD_MOUNT : F_LOAD_GLOBAL_MOUNT, slot);
+                set_source_location(stmt);
+                emit(F_ENTER_USING);
+                ++using_depth_;
+            }
+            using_contexts_.push_back(mount);
             emit_statement(*using_stmt.body);
-            --using_depth_;
-            emit(F_EXIT_USING);
+            using_contexts_.pop_back();
+            if (native) {
+                --using_depth_;
+                emit(F_EXIT_USING);
+            }
         },
         [&](const std::monostate&) {
             // empty statement
@@ -379,15 +387,27 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             const auto& acquisition = std::get<AST::ResourceAcquire>(call.acquisition->node);
             const auto& entry = acquisition.res_entry;
             if (!entry) {
-                if (acquisition.context == AST::ResourceAcquire::Context::MODULE && using_depth_) {
+                if (acquisition.context == AST::ResourceAcquire::Context::INHERITANCE) {
+                    if (using_contexts_.empty() || using_contexts_.back()->resource_kind !=
+                            SymbolTable::Entry::ResourceKind::INHERITANCE)
+                        throw std::runtime_error("Dot calls require an inheritance using context");
+                    if (!bind_method_ || !prog_ || !prog_->const_pool())
+                        throw std::runtime_error("Inherited using calls require a method binding context");
+                    const auto name = prog_->const_pool()->fetch_string(acquisition.res_name_idx);
+                    const auto index = bind_method_(name->view(), using_contexts_.back()->name);
+                    set_source_location(expr);
+                    emit_static_call(index, std::get<AST::List>(call.arguments->node));
+                    return;
+                }
+                if (acquisition.context == AST::ResourceAcquire::Context::MODULE && !using_contexts_.empty()) {
+                    if (using_contexts_.back()->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT)
+                        throw std::runtime_error("Module calls require a mount using context; use .method() for inheritance");
                     emit(F_LOAD_USING);
                 } else if (acquisition.context == AST::ResourceAcquire::Context::MODULE) {
                     if (!import_native_method_)
                         throw std::runtime_error("Native call requires an unaliased global mount");
                     import_native_method_(acquisition.res_name_idx);
                     emit(F_LOAD_GLOBAL_MOUNT, 0);
-                } else if (acquisition.context == AST::ResourceAcquire::Context::INHERITANCE) {
-                    throw std::runtime_error("Inherited method calls are not implemented");
                 } else {
                     throw std::runtime_error("Object-context method calls are not implemented");
                 }
@@ -415,12 +435,12 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             set_source_location(expr);
             emit(F_CALL_NATIVE, args.size() - keywords + (keywords != 0) + 2);
         },
-        [&](const AST::FunctionCall& func_call) {
-            auto func_idx = std::get<uint32_t>(*func_call.entry->value);
-            emit(F_PUSH_FUNC, func_idx);
-            const auto& args = std::get<AST::List>(func_call.arguments->node);
+        [&](const AST::CallOther& call) {
+            emit_expression(*call.object);
+            emit(F_CONST_STR, call.method_name_idx);
+            const auto& args = std::get<AST::List>(call.arguments->node).elts;
             std::size_t keywords = 0;
-            for (const auto& arg : args.elts) {
+            for (const auto& arg : args) {
                 if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
                     emit(F_CONST_STR, keyword->idx);
                     emit_expression(*keyword->value);
@@ -431,15 +451,40 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             }
             if (keywords)
                 emit(F_AGGREGATE_MAPPING, keywords);
-            // stack: [func_index, positional arguments..., optional keyword mapping]
-            emit(F_CALL, (args.elts.size() - keywords + 1 + (keywords != 0)) |
+            set_source_location(expr);
+            emit(F_CALL_OTHER, (args.size() - keywords + 2 + (keywords != 0)) |
                 (keywords ? oparg::CALL_KEYWORDS : 0));
+        },
+        [&](const AST::FunctionCall& func_call) {
+            auto func_idx = bind_method_ ? bind_method_(func_call.entry->name, func_call.inheritance_alias)
+                : std::get<uint32_t>(*func_call.entry->value);
+            set_source_location(expr);
+            emit_static_call(func_idx, std::get<AST::List>(func_call.arguments->node));
         },
         [&](auto&) {
             // Handle other expression types
         }
     }, expr.node);
     return *this;
+}
+
+void Bytecode::emit_static_call(uint32_t index, const AST::List& args) {
+    emit(F_PUSH_FUNC, index);
+    std::size_t keywords = 0;
+    for (const auto& arg : args.elts) {
+        if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
+            emit(F_CONST_STR, keyword->idx);
+            emit_expression(*keyword->value);
+            ++keywords;
+        } else {
+            emit_expression(arg);
+        }
+    }
+    if (keywords)
+        emit(F_AGGREGATE_MAPPING, keywords);
+    // stack: [func_index, positional arguments..., optional keyword mapping]
+    emit(F_CALL, (args.elts.size() - keywords + 1 + (keywords != 0)) |
+        (keywords ? oparg::CALL_KEYWORDS : 0));
 }
 
 Bytecode& Bytecode::emit_block(const AST::Block& block, std::optional<std::size_t> num_formal_params, bool vararg) {

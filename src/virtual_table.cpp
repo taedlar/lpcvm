@@ -4,7 +4,7 @@
 #include "virtual_table.hpp"
 #include <algorithm>
 
-bool VirtualTable::lookup (const std::string_view name, Binding& out_binding) const {
+bool VirtualTable::lookup (const std::string_view name, Binding& out_binding, bool include_private) const {
     auto it = std::lower_bound(
         bindings_.begin(),
         bindings_.end(),
@@ -12,6 +12,8 @@ bool VirtualTable::lookup (const std::string_view name, Binding& out_binding) co
         [](const auto& lhs, const auto& rhs) { return lhs.first < rhs; }
     );
     if (it != bindings_.end() && it->first == name) {
+        if (!include_private && static_bindings_.at(it->second).signature.b.is_private)
+            return false;
         out_binding = static_bindings_.at(it->second);
         return true;
     }

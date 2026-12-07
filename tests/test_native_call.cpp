@@ -105,6 +105,53 @@ TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {
     )")), 26);
 }
 
+TEST_F(NativeCallTest, InheritanceAndMountUsingContextsNestAndUnwind) {
+    LpcCompiler parent;
+    parent.use_fabric(fabric);
+    ASSERT_TRUE(parent.parse("int value() { return 3; }"));
+    auto base = parent.generate_code();
+    ASSERT_NE(base, nullptr);
+    LpcObject::create(fabric, "base", base);
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        inherit "base" => Base;
+        mount ("test" => Module);
+        int helper() { using (Module) return ::value(); }
+        int main() {
+            int result = 0;
+            using (Module) {
+                using (Base) {
+                    result += .value();
+                    using (Module) { result += ::value(); }
+                    result += .value() + helper();
+                    for (int i = 0; i < 3; i++) {
+                        using (Module) {
+                            using (Base) {
+                                if (i == 0) continue;
+                                result += .value();
+                                break;
+                            }
+                        }
+                    }
+                }
+                result += ::value();
+            }
+            using (Base) return result + .value();
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr) << compiler.messages().back().text;
+    lpcvm::Execution execution(fabric);
+    ASSERT_TRUE(program->lookup_method("main", &execution));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    EXPECT_EQ(execution.execute(control, stack), 1);
+    ASSERT_EQ(stack.size(), 1u);
+    EXPECT_EQ(std::get<int64_t>(stack.top()), 33);
+    EXPECT_TRUE(control.empty());
+}
+
 TEST_F(NativeCallTest, UsingMountAliasHoldsModuleAndRoutesContextCalls) {
     const auto original = fabric->find_object("test");
     EXPECT_EQ(std::get<int32_t>(run(R"(

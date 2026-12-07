@@ -55,7 +55,7 @@ namespace AST {
         std::unique_ptr<ASTNode> else_body; // optional else body
     };
     struct Using {
-        std::shared_ptr<SymbolTable::Entry> mount;
+        std::shared_ptr<SymbolTable::Entry> mount; // mount or inheritance alias
         std::unique_ptr<ASTNode> body;
     };
     struct Inheritance {
@@ -151,6 +151,7 @@ namespace AST {
     struct FunctionCall {
         std::shared_ptr<SymbolTable::Entry> entry; // the function being called
         std::unique_ptr<ASTNode> arguments; // List
+        std::string inheritance_alias; // optional lexical direct-parent selector
     };
     struct ResourceAcquire {
         std::shared_ptr<SymbolTable::Entry> res_entry; // Resource entry

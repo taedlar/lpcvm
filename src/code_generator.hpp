@@ -51,11 +51,14 @@ namespace lpcvm {
         };
         std::vector<LoopContext> loops_;
         std::size_t local_depth_ = 0; // number of block locals currently allocated
-        std::size_t using_depth_ = 0;
+        std::size_t using_depth_ = 0; // runtime native contexts only
+        std::vector<std::shared_ptr<SymbolTable::Entry>> using_contexts_;
         CodeGenerationOptions options_;
         std::function<void(ConstPool::IndexType)> import_native_method_;
+        std::function<uint32_t(std::string_view, std::string_view)> bind_method_;
 
         void grow_bytecode(std::size_t length);
+        void emit_static_call(uint32_t index, const AST::List& args);
         void emit_string_terms(const std::vector<const ASTNode*>& terms, const ASTNode& expr);
         void set_source_location(const ASTNode& expr) {
             if (prog_ && expr.src.lineno > 0)
@@ -73,9 +76,11 @@ namespace lpcvm {
          */
         Bytecode(std::vector<uint8_t>& bytecode, ObjectClass* prog = nullptr,
                 CodeGenerationOptions options = {},
-                std::function<void(ConstPool::IndexType)> import_native_method = {})
+                std::function<void(ConstPool::IndexType)> import_native_method = {},
+                std::function<uint32_t(std::string_view, std::string_view)> bind_method = {})
                 : bytecode_(bytecode), prog_(prog), context_(STATEMENT),
-                    options_(options), import_native_method_(std::move(import_native_method)) {}
+                    options_(options), import_native_method_(std::move(import_native_method)),
+                    bind_method_(std::move(bind_method)) {}
 
         std::size_t position() const { return bytecode_.size(); }
 
