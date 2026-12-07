@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 
 #include "config.hpp"
+#include "fabric_apply.hpp"
 #include "const_pool.hpp"
 #include "lpc_compiler.hpp"
 #include "lpc_parser.hpp"
@@ -55,6 +56,7 @@ void LpcCompiler::use_fabric(std::shared_ptr<FabricType> sb) {
     fabric_ = std::move(sb);
     if (impl_)
         impl_->ctx.fabric = fabric_;
+    parsed_source_file_ = ConstPool::INVALID_INDEX;
     ast_.reset();
     consts_.reset();
     globals_.reset();
@@ -97,9 +99,11 @@ bool LpcCompiler::init() {
     impl_->ctx.next_local_mount = 0;
     impl_->ctx.max_local_mounts = 0;
     num_mounts_ = 1;
+    impl_->ctx.current_file = ConstPool::INVALID_INDEX;
     if (!filename_.empty() && filename_ != "<unknown>") {
         impl_->ctx.current_file = consts_->find_or_add(filename_); // make an interned copy of current filename
     }
+    parsed_source_file_ = impl_->ctx.current_file; // preserve identity before #line/include processing
     ast_.reset();
     return true;
 }
@@ -257,6 +261,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
             }
         }
         prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get());
+        prog->source_file_ = parsed_source_file_;
         prog->mounts_.resize(num_mounts_);
         prog->virtual_table_->static_bindings_.resize(num_functions);
 
@@ -291,7 +296,12 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                             throw std::runtime_error("Global native mounts do not support a body or else clause");
                         const auto& literal = std::get<AST::StringLiteral>(
                             resource ? resource->path->node : declaration.node);
-                        const auto name = prog->const_pool_->fetch_string(literal.idx)->view();
+                        LpcStringRef resolved;
+                        if (lpcvm::apply_resource_mount(*fabric_, resolved,
+                                prog->const_pool_->fetch_string(literal.idx)->view(),
+                                prog->source_file(), {}) != LPCVM_APPLY_SUCCESS)
+                            throw std::runtime_error("Global resource mount denied");
+                        const auto name = resolved->view();
                         const auto object = fabric_->find_object(name).lock();
                         if (!object)
                             throw std::runtime_error("Global native module not found: " + std::string(name));

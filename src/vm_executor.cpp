@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 
 #include "config.hpp"
+#include "fabric_apply.hpp"
 #include "object_class.hpp"
 #include "native_module.hpp"
 #include "object_state.hpp"
@@ -552,7 +553,10 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             if (!fabric_)
                 throw std::runtime_error("Mount binding requires a fabric");
             {
-                auto name = fabric_->make_shared_string(stack.top_string());
+                LpcStringRef name;
+                if (apply_resource_mount(*fabric_, name, stack.top_string(),
+                        prog_ ? prog_->source_file() : std::string_view{}, obj_ref_) != LPCVM_APPLY_SUCCESS)
+                    throw std::runtime_error("Resource mount denied");
                 if (name->view().empty())
                     throw std::runtime_error("Mount requires a nonempty module name");
                 mounts[mnt0_ + oparg] = std::move(name);

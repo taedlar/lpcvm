@@ -41,8 +41,9 @@ public:
      * Once an object is loaded or cloned, the sandbox maintains a reference
      * to it in the object table until it is explicitly destructed with
      * the `destruct_object` method or in the sandbox's destructor.
-    * Loading and cloning require shared ownership of the sandbox; otherwise
-    * they throw std::bad_weak_ptr when creating an object.
+     * 
+     * Loading and cloning require shared ownership of the sandbox; otherwise
+     * they throw std::bad_weak_ptr when creating an object.
      *
      * In LPC, objects are always passed around by handle (weak references).
      * This allows the sandbox to represent any external resource as an
@@ -51,8 +52,9 @@ public:
      * without the sandbox being responsible for their lifetime.
      */
     ObjectHandle load_object (const PathType &path);
-    std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name) override;
     ObjectHandle clone_object (ObjectHandle obj);
+
+    std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name) override;
 
 private:
     PathType mudlib_root_;

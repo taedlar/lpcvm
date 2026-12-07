@@ -102,6 +102,7 @@ private:
 
     FILE* source_file_;
     std::string filename_;  // for yylloc
+    ConstPool::IndexType parsed_source_file_ = ConstPool::INVALID_INDEX; // host source identity in consts_
     std::vector<Message> messages_;
 
     std::shared_ptr<FabricType> fabric_;

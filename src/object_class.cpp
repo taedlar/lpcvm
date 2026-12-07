@@ -8,6 +8,11 @@
 #include <functional>
 #include <set>
 
+std::string_view ObjectClass::source_file() const {
+    return source_file_ == ConstPool::INVALID_INDEX
+        ? std::string_view{} : const_pool_->fetch_string(source_file_)->view();
+}
+
 void ObjectClass::set_source_location(std::size_t bytecode_offset, ConstPool::IndexType file_name, ConstPool::IndexType func_name, int lineno, int column) {
     if (!const_pool_)
         throw std::runtime_error("Source location requires a constant pool");

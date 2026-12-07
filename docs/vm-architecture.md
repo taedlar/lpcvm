@@ -250,11 +250,12 @@ privileged operations. The host service would receive the request and caller
 context, consult the policy, and perform or reject the operation. The executor
 would continue to implement the same low-level stack and call mechanics.
 
-Master-object policy hooks are a possible extension, not an implemented contract.
-Their design would need to define caller identity, policy invocation, and failure
-propagation at the fabric boundary. Other language runtimes could supply their
-own policies through that boundary without making LPC-specific policy rules part
-of the bytecode instruction set.
+Resource mounts consult `lpcvm::apply_resource_mount` at the fabric boundary.
+It calls the installed master's `resource_mount(request, source_file, requester)` method, or interns the
+request unchanged when no master is installed. Global mounts resolve during
+compilation; lexical mounts resolve when bound. See [VM Fabric](vm-fabric.md)
+for the policy result contract. Caller identity and policies for other privileged
+operations remain future extensions.
 
 ## Execution Ownership and Future Scheduling
 
