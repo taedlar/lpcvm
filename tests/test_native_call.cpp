@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "config.hpp"
+#include "fabric_apply.hpp"
 #include "lpc_compiler.hpp"
 #include "native_module.hpp"
 #include "object_class.hpp"
@@ -672,4 +673,140 @@ TEST_F(NativeCallTest, ValidatesNativeCallAndMountOperands) {
         lpcvm::ReturnStack control;
         EXPECT_THROW(code.execute(control, stack), std::exception);
     }
+}
+
+TEST(FabricApplyTest, DefaultInternsRequest) {
+    ManagedRuntime fabric;
+    LpcStringRef result;
+    const std::string request("a\0b", 3);
+    EXPECT_EQ(lpcvm::apply_resource_mount(fabric, result, request, "", {}), LPCVM_APPLY_SUCCESS);
+    EXPECT_EQ(result, fabric.make_shared_string(request));
+}
+
+TEST_F(NativeCallTest, MasterRemapsGlobalAndLocalMounts) {
+    LpcCompiler policy;
+    policy.use_fabric(fabric);
+    ASSERT_TRUE(policy.parse(R"(
+        string resource_mount(string request, string source_file, object requester) { return "te" + request; }
+    )"));
+    auto policy_program = policy.generate_code();
+    ASSERT_NE(policy_program, nullptr);
+    fabric->set_master(LpcObject::create(fabric, "master", policy_program).lock());
+    LpcStringRef result;
+    ASSERT_EQ(lpcvm::apply_resource_mount(*fabric, result, "st", "", {}), LPCVM_APPLY_SUCCESS);
+    EXPECT_EQ(result, fabric->make_shared_string("test"));
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("st" => Global);
+        mount ("st");
+        int main() {
+            mount ("st" => Local);
+            return Global::value() + Local::value() + ::value();
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution entry(fabric);
+    ASSERT_TRUE(program->lookup_method("main", &entry));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 21);
+    fabric->set_master({});
+    ASSERT_EQ(lpcvm::apply_resource_mount(*fabric, result, "st", "", {}), LPCVM_APPLY_SUCCESS);
+    EXPECT_EQ(result, fabric->make_shared_string("st"));
+}
+
+TEST(FabricApplyTest, InstalledMasterDoesNotFallBackOnMissingOrDenyingHook) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    for (const auto source : {"int other() { return 0; }",
+                              "int resource_mount(string request, string source_file, object requester) { return 0; }"}) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(source));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        fabric->set_master(LpcObject::create(fabric, "master", program).lock());
+        auto result = fabric->make_shared_string("stale");
+        EXPECT_EQ(lpcvm::apply_resource_mount(*fabric, result, "test", "", {}), LPCVM_APPLY_DENIED);
+        EXPECT_FALSE(result);
+    }
+}
+
+TEST(FabricApplyTest, NativePolicyUsesReceiverFabricAndInternsTemporaryResult) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto policy_fabric = std::make_shared<ManagedRuntime>();
+    auto master = lpcvm::create_shared<NativeModule>(policy_fabric);
+    SymbolSignature signature{};
+    signature.b.is_function = 1;
+    signature.b.num_formal_params = 3;
+    signature.b.data_type = T_STRING;
+    master->add_method("resource_mount", signature,
+        [](NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int n) {
+            EXPECT_EQ(n, 3);
+            EXPECT_EQ(stack->string_at(0), "requested");
+            EXPECT_EQ(stack->string_at(1), "");
+            EXPECT_TRUE(std::get<lpcvm::ObjectHandle>(stack->top()).expired());
+            stack->pop_n(n);
+            stack->push_temp_string("actual");
+            return 1;
+        });
+    master->finalize_methods();
+    fabric->set_master(master);
+    LpcStringRef result;
+    ASSERT_EQ(lpcvm::apply_resource_mount(*fabric, result, "requested", "", {}), LPCVM_APPLY_SUCCESS);
+    EXPECT_EQ(result, fabric->make_shared_string("actual"));
+}
+
+TEST_F(NativeCallTest, MountPolicyReceivesSourceIdentityAndRequestingObject) {
+    auto master = lpcvm::create_shared<NativeModule>(fabric);
+    SymbolSignature signature{};
+    signature.b.is_function = 1;
+    signature.b.num_formal_params = 3;
+    signature.b.data_type = T_STRING;
+    master->add_method("resource_mount", signature,
+        [](NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int n) {
+            EXPECT_EQ(n, 3);
+            EXPECT_EQ(stack->string_at(1), "/requester.lpc");
+            const auto requester = std::get<lpcvm::ObjectHandle>((*stack)[2]).lock();
+            if (stack->string_at(0) == "global") {
+                EXPECT_FALSE(requester);
+            } else {
+                EXPECT_EQ(stack->string_at(0), "local");
+                EXPECT_TRUE(requester);
+                if (requester)
+                    EXPECT_EQ((*requester)->name(), "requester#1");
+            }
+            stack->pop_n(n);
+            stack->push_temp_string("test");
+            return 1;
+        });
+    master->finalize_methods();
+    fabric->set_master(master);
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    compiler.set_filename("/requester.lpc");
+    ASSERT_TRUE(compiler.parse(R"(
+        #line 1 "spoofed.lpc"
+        mount ("global" => Global);
+        int main() {
+            mount ("local" => Local);
+            return Global::value() + Local::value();
+        }
+    )"));
+    compiler.set_filename("/next-compilation.lpc");
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    EXPECT_EQ(program->source_file(), "/requester.lpc");
+    const auto source_index = compiler.get_consts()->find(std::string_view("/requester.lpc"));
+    ASSERT_NE(source_index, ConstPool::INVALID_INDEX);
+    EXPECT_EQ(program->source_file().data(), program->const_pool()->fetch_string(source_index)->view().data());
+    const auto requester = LpcObject::create(fabric, "requester#1", program).lock();
+    ASSERT_TRUE(requester);
+    const auto method = fabric->make_shared_string("main");
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ((*requester)->call_method(&*method, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 14);
 }

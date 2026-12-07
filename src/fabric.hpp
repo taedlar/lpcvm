@@ -31,6 +31,13 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
     ManagedRuntime& operator=(ManagedRuntime&&) = delete;
     virtual ~ManagedRuntime();
 
+    /**
+     * Set the policy module for the fabric. The policy module defines
+     * the rules and permissions for objects within the fabric.
+     */
+    void set_master(lpcvm::ObjectRef policy_module) { master_ = policy_module; }
+    lpcvm::ObjectRef get_master() const { return master_; }
+
     virtual FILE* file_open(const char* path, const char* mode) {
         return std::fopen(path, mode);
     }
@@ -160,6 +167,7 @@ protected:
     static LpcStringRef allocate_shared_string(std::string_view value);
 
 private:
+    lpcvm::ObjectRef master_; // the policy module defining rules and permissions for the fabric
     ObjectTable named_collection_; // named references to lpcvm::Object instances (owned by the fabric)
 
     std::unordered_map<std::string_view, LpcStringRef> strings_; // owned strings keyed by their string_view

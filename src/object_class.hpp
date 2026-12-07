@@ -25,6 +25,9 @@ public:
     ObjectClass(std::size_t num_vars = 0, ConstTable* consts = nullptr, SymbolTable* globals = nullptr);
     ~ObjectClass() = default;
 
+    // Host-supplied compilation identity, independent of debug/#line locations.
+    std::string_view source_file() const;
+
     std::size_t num_mounts() const { return mounts_.size(); }
     const lpcvm::ObjectRef& get_mount(std::size_t index) const { return mounts_.at(index); }
     std::size_t num_variables() const { return num_variables_; }
@@ -60,6 +63,7 @@ public:
 
 private:
     friend class LpcCompiler;
+    ConstPool::IndexType source_file_ = ConstPool::INVALID_INDEX;
     std::vector<uint8_t> bytecode_;
     std::vector<Inheritance> inherits_;
     std::vector<lpcvm::ObjectRef> mounts_;
