@@ -51,7 +51,8 @@ public:
      * file handles or network connections can be represented as objects
      * without the sandbox being responsible for their lifetime.
      */
-    ObjectHandle load_object (const PathType &path);
+    // A missing extensionless path falls back to the corresponding .lpc source.
+    ObjectHandle load_object (const PathType &path) override;
     ObjectHandle clone_object (ObjectHandle obj);
 
     std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name) override;

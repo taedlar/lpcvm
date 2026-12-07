@@ -584,9 +584,12 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             if (!prog_)
                 throw std::runtime_error("Global mount requires a program");
             const auto& object = prog_->get_mount(oparg);
-            if (!object)
-                throw std::runtime_error("Global mount descriptor is unbound");
-            stack.push(object);
+            if (object) stack.push(object);
+            else {
+                const auto& name = prog_->get_mount_name(oparg);
+                if (!name) throw std::runtime_error("Global mount descriptor is unbound");
+                stack.push(name);
+            }
             VM_DISPATCH();
         }
 
@@ -607,17 +610,19 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                     if (!fabric_)
                         throw std::runtime_error("Using a mounted resource requires a fabric");
                     const auto name = stack.top_string();
-                    resource = fabric_->find_object(name).lock();
+                    if (apply_object_load(*fabric_, resource, name,
+                            prog_ ? prog_->source_file() : std::string_view{}, obj_ref_) == LPCVM_APPLY_DENIED)
+                        throw std::runtime_error("Object loading denied");
                     if (!resource)
-                        throw std::runtime_error("Native module not found: " + std::string(name));
+                        throw std::runtime_error("Module not found: " + std::string(name));
                 } else {
                     throw std::runtime_error("Using requires a mounted resource");
                 }
 
                 if (!resource)
                     throw std::runtime_error("Using resource is null");
-                if (!dynamic_cast<NativeModule*>(&*resource))
-                    throw std::runtime_error("Using resource is not a native module");
+                if (!dynamic_cast<NativeModule*>(&*resource) && !dynamic_cast<LpcObject*>(&*resource))
+                    throw std::runtime_error("Using resource is not a module");
                 using_contexts.push_back(std::move(resource));
                 stack.pop();
             }
@@ -648,50 +653,88 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             VM_DISPATCH();
         }
 
-        VM_HANDLER(F_CALL_NATIVE) {
+        VM_HANDLER(F_CALL_MODULE) {
             if (string_active)
                 throw std::runtime_error("Cannot call with an active string accumulator");
             if (pc >= end_)
-                throw std::runtime_error("Missing native call argument count");
+                throw std::runtime_error("Missing module call argument count");
             oparg = (extended_arg << 8) | *pc++;
+            entry_keywords = (oparg & oparg::CALL_KEYWORDS) != 0;
+            oparg &= ~oparg::CALL_KEYWORDS;
             if (oparg < 2 || fp > stack.size() || oparg > stack.size() - fp ||
                 oparg - 2 > static_cast<uint32_t>(std::numeric_limits<int>::max()))
-                throw std::runtime_error("Invalid native call argument count");
+                throw std::runtime_error("Invalid module call argument count");
             if (!fabric_)
-                throw std::runtime_error("Native call requires a fabric");
+                throw std::runtime_error("Module call requires a fabric");
+            entry_ready = false;
             { // Release acquired resources before computed-goto dispatch, also on exceptions.
+                if (entry_keywords && (oparg < 3 || !std::holds_alternative<LpcMappingRef>(stack.top()) ||
+                        !std::get<LpcMappingRef>(stack.top())))
+                    throw std::runtime_error("Expected a keyword argument mapping");
                 const auto base = stack.size() - oparg;
                 if (!is_string(stack[base + 1]))
-                    throw std::runtime_error("Native call requires a method name");
+                    throw std::runtime_error("Module call requires a method name");
                 lpcvm::ObjectRef resource;
                 if (const auto* object = std::get_if<lpcvm::ObjectRef>(&stack[base])) {
                     resource = *object;
                 } else if (is_string(stack[base])) {
-                    resource = fabric_->find_object(stack.string_at(base)).lock();
+                    if (apply_object_load(*fabric_, resource, stack.string_at(base),
+                            prog_ ? prog_->source_file() : std::string_view{}, obj_ref_) == LPCVM_APPLY_DENIED)
+                        throw std::runtime_error("Object loading denied");
                     if (!resource)
-                        throw std::runtime_error("Native module not found: " + std::string(stack.string_at(base)));
+                        throw std::runtime_error("Module not found: " + std::string(stack.string_at(base)));
                 } else {
-                    throw std::runtime_error("Native call requires a module name or object");
+                    throw std::runtime_error("Module call requires a module name or object");
                 }
                 if (!resource)
-                    throw std::runtime_error("Native module is null");
-                auto* module = dynamic_cast<NativeModule*>(&*resource);
-                if (!module)
-                    throw std::runtime_error("Resource is not a native module");
-                const auto module_fabric = module->retain_fabric();
-                if (!module_fabric)
-                    throw std::runtime_error("Native module requires a live fabric");
-                const auto method = module_fabric->make_shared_string(stack.string_at(base + 1));
-                const auto frames = control.size();
-                const int count = module->call_method(&*method, &stack, &control, static_cast<int>(oparg - 2));
-                if (count < 0)
-                    throw std::runtime_error("Native method not found: " + std::string(method->view()));
-                if (count > 1 || stack.size() != base + 2 + static_cast<std::size_t>(count) || control.size() != frames)
-                    throw std::runtime_error("Invalid native method stack result");
-                stack.pop_i(base, 2); // remove descriptor and method, preserving the result
-                if (count == 0)
-                    stack.push_n(1); // native void is a single LPC expression value
+                    throw std::runtime_error("Module is null");
+                if (auto* target = dynamic_cast<LpcObject*>(&*resource)) {
+                    if (!target->program()) throw std::runtime_error("Module has no LPC program");
+                    entry_ready = true;
+                    const auto method_name = stack.string_at(base + 1);
+                    Execution callee(target->retain_fabric());
+                    if (!callee.fabric_)
+                        throw std::runtime_error("Remote call requires a live fabric");
+                    if (!target->program()->lookup_method(method_name, &callee))
+                        throw std::runtime_error("Remote method not found: " + std::string(method_name));
+                    callee.obj_ref_ = resource;
+                    callee.self_ = target->state();
+                    const auto mount_base = mounts.size();
+                    if (callee.num_mounts_ > mounts.max_size() - mount_base)
+                        throw std::length_error("Mount stack size out of range");
+                    mounts.resize(mount_base + callee.num_mounts_);
+                    control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
+                                 prog_, self_, fabric_, 2);
+                    using_base = using_contexts.size();
+                    mnt0_ = mount_base;
+                    fp = base + 2;
+                    pc = start_ = callee.start_;
+                    end_ = callee.end_;
+                    prog_ = callee.prog_;
+                    self_ = callee.self_;
+                    var0_ = callee.var0_;
+                    fabric_ = std::move(callee.fabric_);
+                    obj_ref_ = std::move(callee.obj_ref_);
+                } else {
+                    auto* module = dynamic_cast<NativeModule*>(&*resource);
+                    if (!module)
+                        throw std::runtime_error("Resource is not a native module");
+                    const auto module_fabric = module->retain_fabric();
+                    if (!module_fabric)
+                        throw std::runtime_error("Module requires a live fabric");
+                    const auto method = module_fabric->make_shared_string(stack.string_at(base + 1));
+                    const auto frames = control.size();
+                    const int count = module->call_method(&*method, &stack, &control, static_cast<int>(oparg - 2));
+                    if (count < 0)
+                        throw std::runtime_error("Module method not found: " + std::string(method->view()));
+                    if (count > 1 || stack.size() != base + 2 + static_cast<std::size_t>(count) || control.size() != frames)
+                        throw std::runtime_error("Invalid module method stack result");
+                    stack.pop_i(base, 2); // remove descriptor and method, preserving the result
+                    if (count == 0)
+                        stack.push_n(1); // native void is a single LPC expression value
+                }
             }
+            if (entry_ready) { VM_DISPATCH_ENTRY(); }
             VM_DISPATCH();
         }
 

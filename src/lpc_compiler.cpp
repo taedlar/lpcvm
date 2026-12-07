@@ -263,6 +263,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
         prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get());
         prog->source_file_ = parsed_source_file_;
         prog->mounts_.resize(num_mounts_);
+        prog->mount_names_.resize(num_mounts_);
         prog->virtual_table_->static_bindings_.resize(num_functions);
 
         // Collect global resources before emitting functions, regardless of declaration order.
@@ -303,6 +304,10 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                             throw std::runtime_error("Global resource mount denied");
                         const auto name = resolved->view();
                         const auto object = fabric_->find_object(name).lock();
+                        if (resource && !name.empty() && (!object || dynamic_cast<LpcObject*>(&**object))) {
+                            prog->mount_names_.at(std::get<uint32_t>(*resource->entry->value)) = resolved;
+                            continue;
+                        }
                         if (!object)
                             throw std::runtime_error("Global native module not found: " + std::string(name));
                         if (!dynamic_cast<NativeModule*>(&**object))

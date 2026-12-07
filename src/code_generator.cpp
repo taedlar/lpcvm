@@ -433,7 +433,8 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             if (keywords)
                 emit(F_AGGREGATE_MAPPING, keywords);
             set_source_location(expr);
-            emit(F_CALL_NATIVE, args.size() - keywords + (keywords != 0) + 2);
+            emit(F_CALL_MODULE, (args.size() - keywords + (keywords != 0) + 2) |
+                (keywords ? oparg::CALL_KEYWORDS : 0));
         },
         [&](const AST::CallOther& call) {
             emit_expression(*call.object);

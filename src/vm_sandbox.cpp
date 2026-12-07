@@ -51,7 +51,17 @@ std::optional<PathType> Sandbox::file_search(
 ObjectHandle Sandbox::load_object (const PathType &path) {
     using namespace lpcvm::detail;
     auto fabric = shared_from_this();
-    const auto canonical_path = canonicalize_object_path(path, mudlib_root_);
+    const auto canonical_path = [&] {
+        try {
+            return canonicalize_object_path(path, mudlib_root_);
+        } catch (const std::filesystem::filesystem_error& error) {
+            if (path.has_extension() || error.code() != std::errc::no_such_file_or_directory)
+                throw;
+            auto source_path = path;
+            source_path += ".lpc";
+            return canonicalize_object_path(source_path, mudlib_root_);
+        }
+    }();
     if (std::find(loading_blueprints_.begin(), loading_blueprints_.end(),
                   canonical_path.local_path) != loading_blueprints_.end())
         throw std::runtime_error("Cyclic blueprint loading: " + path.string());

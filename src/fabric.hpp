@@ -147,6 +147,9 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
         return lpcvm::ObjectHandle(obj_ref->second);
     }
 
+    // Host loading service. Module calls guard this with apply_object_load.
+    virtual lpcvm::ObjectHandle load_object(const lpcvm::PathType& path) { return {}; }
+
     // Select a blueprint generation before compilation binds inherited calls.
     // Override for loading, policy rejection, or substitution. The default uses
     // the program of an already registered LPC object.

@@ -6,7 +6,7 @@ Scenario | Caller | Callee | Description
 --- | --- | --- | ---
 `F_CALL` | Bytecode | Bytecode | LPC code with static binding (local functions and inherited functions)
 `F_CALL_OTHER` | Bytecode | Bytecode | LPC code with runtime binding
-`F_CALL_NATIVE` | Bytecode | Native Code | Efuns / Plug-ins
+`F_CALL_MODULE` | Bytecode | Native or Bytecode | Mounted modules
 `lpcvm::Execution` | Native Code | Bytecode | lpcshell, MUD driver
 
 ## `F_CALL`
@@ -50,14 +50,13 @@ Exceptions preserve the callee's source location and object. As with `F_CALL`,
 return frames remain available for inspection after an exception; callers must
 pop them or destroy the return stack to release their retained references.
 
-## `F_CALL_NATIVE`
+## `F_CALL_MODULE`
 1. Push resource descriptor (module name or object reference) and function name
 2. Push arguments
-3. `F_CALL_NATIVE`: acquire a named resource from the execution fabric or use
-   the mounted object reference, then dispatch through `NativeModule::call_method`, which resolves and invokes the
-   registered native function pointer.
+3. `F_CALL_MODULE`: acquire a named resource from the execution fabric or use
+   the mounted object reference, then dispatch to native code or an LPC method.
 
-### Function-local native mounts
+### Function-local mounts
 
 ```lpc
 int example(string module_name) {
@@ -77,9 +76,9 @@ The mount body runs after binding; resource availability does not select the
 `else` branch. Invalid binding values raise an execution error.
 
 For `Module::method(args)`, `F_LOAD_MOUNT slot` pushes the bound name, followed by
-the method name and arguments. The `F_CALL_NATIVE` operand counts all these
+the method name and arguments. The `F_CALL_MODULE` operand counts all these
 stack values (two names plus actual arguments). It acquires the current object
-registered under that name and requires a `NativeModule`. Each call looks up the
+registered under that name or loads a missing LPC object. Each call looks up the
 registration again, so replacing or removing a module affects subsequent calls.
 The acquired strong reference protects a module through callbacks, including a
 callback that replaces its own registration. The method name is interned in the
@@ -91,7 +90,7 @@ vararg convention. Native callbacks consume their arguments and return the numbe
 of results. LPC native calls accept zero or one result; zero becomes a void
 expression value. The executor removes the descriptor and method operands and checks the returned
 stack size and return-stack depth. Missing modules or methods, unbound descriptors,
-non-native resources, and invalid callback stack results raise execution errors.
+unsupported resources, and invalid callback stack results raise execution errors.
 Owning references created for acquisition are released on return or exception.
 
 ### Mount-alias `using` contexts
@@ -104,9 +103,9 @@ using (Module) {
 ```
 
 `using(Module)` resolves a local mount name or loads a class-owned mount object
-on entry and holds a strong reference to its `NativeModule` for the context.
+on entry and holds a strong reference to its module object for the context.
 `F_ENTER_USING` establishes the context, `F_LOAD_USING` supplies its module to
-`F_CALL_NATIVE`, and `F_EXIT_USING` releases it on normal exit. Returns,
+`F_CALL_MODULE`, and `F_EXIT_USING` releases it on normal exit. Returns,
 `break`, `continue`, and execution errors also release active references.
 Nested contexts select the innermost module. A function called from within a
 context does not inherit it; its `::method()` calls use that function's own
@@ -114,9 +113,9 @@ lexical context or the global implicit mount.
 
 An unprefixed `::method()` inside `using` dispatches only through the selected
 module. A missing method is an error rather than a fallback to the implicit
-global mount. Object `using` contexts are not implemented.
+global mount. LPC module contexts retain the acquired object as well.
 
-### Global native mounts
+### Global mounts
 
 ```lpc
 mount ("math" => Math);
@@ -125,16 +124,27 @@ int example() { return Math::add(2, 3); }
 
 Before code generation, register the native module in the compiler's fabric.
 Code generation resolves each aliased global mount and stores a strong reference
-in the corresponding class slot. Missing or non-native modules cause code
-generation to fail. `F_LOAD_GLOBAL_MOUNT` loads the retained object, so replacing
+in the corresponding class slot. LPC objects and unresolved names are stored as names and resolved at execution time. `F_LOAD_GLOBAL_MOUNT` loads the retained object, so replacing
 or removing its registration does not change existing compiled programs.
 The module's fabric must remain alive when calling it. Global and local aliases
 can be used in the same function; local aliases retain their dynamic lookup behavior.
 Global native mount bodies and `else` clauses are not supported.
 
 Inheritance `using` calls use static `F_CALL` bindings as described above.
-Resource-call dispatch for ordinary LPC objects is not implemented by these
-native-call opcodes.
+LPC module calls use the same VM frames and argument normalization as remote
+calls, including `CALL_KEYWORDS`, object state, inherited methods, and void results.
+Aliased global LPC mounts and local mounts find the current registered object
+before each call; `using` retains it for the context's duration. Unaliased global
+imports remain native-only.
+
+Missing objects go through `apply_object_load` before the fabric's virtual
+`load_object(path)` service. With a master installed, its
+`object_load(name, source_file, requester)` hook must return a nonzero integer.
+A missing hook or any other result denies loading; policy exceptions propagate.
+Without a master loading is allowed. Existing objects bypass this load policy.
+`resource_mount` still controls name binding independently. The base runtime
+cannot load objects; `Sandbox` supplies LPC compilation and loading. Names should
+use the sandbox's normalized object keys (for example `std/player`).
 
 ## `lpcvm::Execution`
 1. Prepare bytecode of `ObjectClass`

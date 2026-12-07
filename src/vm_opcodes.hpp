@@ -49,7 +49,7 @@
     X(F_AGGREGATE_MAPPING) \
     X(F_BIND_MOUNT) \
     X(F_LOAD_MOUNT) \
-    X(F_CALL_NATIVE) \
+    X(F_CALL_MODULE) \
     X(F_LOAD_GLOBAL_MOUNT) \
     X(F_ENTER_USING) \
     X(F_EXIT_USING) \
@@ -62,7 +62,7 @@
 /// F_ENTER_USING consumes a module name or object and retains the resolved native module.
 /// F_EXIT_USING releases the innermost retained module context.
 /// F_LOAD_USING pushes the innermost retained module context for a native call.
-/// F_CALL_NATIVE consumes [module name or object, method name, arguments...] and pushes one result
+/// F_CALL_MODULE consumes [module name or object, method name, arguments...] and pushes one result
 /// (void for a native method returning no values). Operand is the total slot count.
 /// F_CALL_OTHER consumes [LPC object, shared method name, arguments...].
 /// Operand is the total slot count, optionally ORed with CALL_KEYWORDS.

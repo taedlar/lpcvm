@@ -31,4 +31,10 @@ namespace lpcvm {
     int apply_resource_mount (ManagedRuntime& sb, LpcStringRef& resource, std::string_view request,
         std::string_view source_file, ObjectRef requester);
 
+    // Find first; only missing objects invoke master->object_load(name, source_file,
+    // requester). A nonzero integer permits loading; missing/invalid hooks deny.
+    // Without a master loading is allowed. Exceptions propagate.
+    int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view name,
+        std::string_view source_file, ObjectRef requester);
+
 } // namespace lpcvm
