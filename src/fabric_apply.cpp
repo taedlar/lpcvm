@@ -40,4 +40,32 @@ int apply_resource_mount(ManagedRuntime& sb, LpcStringRef& resource, std::string
     return LPCVM_APPLY_SUCCESS;
 }
 
+int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view name,
+        std::string_view source_file, ObjectRef requester) {
+    object = sb.find_object(name).lock();
+    if (object) return LPCVM_APPLY_SUCCESS;
+    const auto requested = sb.make_shared_string(name);
+    const auto master = sb.get_master();
+    if (master) {
+        const auto policy_fabric = master->retain_fabric();
+        if (!policy_fabric) return LPCVM_APPLY_DENIED;
+        const auto method = policy_fabric->make_shared_string("object_load");
+        DataStack stack;
+        ReturnStack control;
+        stack.push(requested);
+        stack.push(sb.make_shared_string(source_file));
+        stack.push(ObjectHandle(requester));
+        if (master->call_method(&*method, &stack, &control, 3) != 1 || stack.size() != 1)
+            return LPCVM_APPLY_DENIED;
+        const bool allowed = std::visit([](const auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr (std::is_integral_v<T>) return value != 0;
+            else return false;
+        }, stack.top());
+        if (!allowed) return LPCVM_APPLY_DENIED;
+    }
+    object = sb.load_object(lpcvm::PathType(std::string(requested->view()))).lock();
+    return object ? LPCVM_APPLY_SUCCESS : LPCVM_APPLY_RESOURCE_NOT_FOUND;
+}
+
 } // namespace lpcvm

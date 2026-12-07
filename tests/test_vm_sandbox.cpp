@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "vm_sandbox.hpp"
 #include "vm_executor.hpp"
+#include "lpc_compiler.hpp"
 #include "object_class.hpp"
 #include <gtest/gtest.h>
 #include <cerrno>
@@ -375,4 +376,48 @@ TEST(VmSandboxTest, LoadObject) {
     auto obj = sandbox->load_object("example.lpc");
     EXPECT_TRUE(obj);
     std::filesystem::remove("example.lpc");
+}
+
+TEST_F(SandboxFileTest, ModuleCallsLoadOnceAndRetainState) {
+    std::ofstream(root / "std/module.lpc") <<
+        "int value; int set(int n) { value = n; return value; } int get() { return value; }";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("std/module" => Module);
+        int main() {
+            Module::set(42);
+            mount ("std/module" => Local);
+            using (Local) return ::get();
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    EXPECT_TRUE(sandbox->find_object("std/module").expired());
+    Execution entry(sandbox);
+    ASSERT_TRUE(program->lookup_method("main", &entry));
+    DataStack stack;
+    ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 42u);
+    EXPECT_FALSE(sandbox->find_object("std/module").expired());
+    EXPECT_TRUE(control.empty());
+
+    LpcCompiler policy;
+    policy.use_fabric(sandbox);
+    ASSERT_TRUE(policy.parse(R"(
+        string resource_mount(string name, string source, object requester) { return name; }
+        int object_load(string name, string source, object requester) { return 0; }
+    )"));
+    auto policy_program = policy.generate_code();
+    ASSERT_NE(policy_program, nullptr);
+    sandbox->set_master(LpcObject::create(sandbox, "master", policy_program).lock());
+    stack.pop();
+    // The denying load hook does not prevent reuse of an existing module.
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    sandbox->destruct_object(sandbox->find_object("std/module"));
+    stack.pop();
+    EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
+    EXPECT_TRUE(sandbox->find_object("std/module").expired());
 }

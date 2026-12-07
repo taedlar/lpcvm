@@ -532,18 +532,17 @@ TEST_F(NativeCallTest, GlobalMountsRetainCompileTimeObjectsAcrossCallsAndReplace
     EXPECT_TRUE(original.expired());
 }
 
-TEST_F(NativeCallTest, GlobalMountResolutionReportsMissingAndNonNativeModules) {
-    LpcObject::create(fabric, "lpc", std::make_shared<ObjectClass>());
-    for (const char* name : {"missing", "lpc", ""}) {
-        SCOPED_TRACE(name);
-        LpcCompiler compiler;
-        compiler.use_fabric(fabric);
-        ASSERT_TRUE(compiler.parse(std::string("mount (\"") + name + "\" => Module);"));
-        EXPECT_EQ(compiler.generate_code(), nullptr);
-        ASSERT_FALSE(compiler.messages().empty());
-        EXPECT_NE(compiler.messages().back().text.find(name[0] == 'l' ? "not a native module" : "not found"),
-                  std::string::npos);
-    }
+TEST_F(NativeCallTest, GlobalMountDefersMissingLpcModulesUntilCall) {
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse("mount (\"missing\" => Module); int main() { return Module::value(); }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution code(fabric);
+    ASSERT_TRUE(program->lookup_method("main", &code));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    EXPECT_THROW(code.execute(control, stack), std::runtime_error);
 }
 
 TEST_F(NativeCallTest, FailedGlobalMountCompilationReleasesEarlierBindings) {
@@ -551,7 +550,7 @@ TEST_F(NativeCallTest, FailedGlobalMountCompilationReleasesEarlierBindings) {
     const auto initial_count = original.use_count();
     LpcCompiler compiler;
     compiler.use_fabric(fabric);
-    ASSERT_TRUE(compiler.parse("mount (\"test\" => First, \"missing\" => Second);"));
+    ASSERT_TRUE(compiler.parse("mount (\"test\" => First, \"\" => Second);"));
     EXPECT_EQ(compiler.generate_code(), nullptr);
     EXPECT_EQ(original.use_count(), initial_count);
     ASSERT_TRUE(compiler.parse("mount (\"test\" => First) { First::nothing(); }"));
@@ -650,7 +649,7 @@ TEST_F(NativeCallTest, RejectsMissingResourcesMethodsAndInvalidNativeResults) {
 
 TEST_F(NativeCallTest, ValidatesNativeCallAndMountOperands) {
     for (const auto& bytes : std::vector<std::vector<uint8_t>>{
-        {F_CALL_NATIVE}, {F_CALL_NATIVE, 0}, {F_CALL_NATIVE, 2},
+        {F_CALL_MODULE}, {F_CALL_MODULE, 0}, {F_CALL_MODULE, 2},
         {F_BIND_MOUNT}, {F_BIND_MOUNT, 0}, {F_LOAD_MOUNT}, {F_LOAD_MOUNT, 0},
         {F_LOAD_GLOBAL_MOUNT}, {F_LOAD_GLOBAL_MOUNT, 0},
         {F_ENTER_USING}, {F_ENTER_USING, 1}, {F_EXIT_USING}, {F_EXIT_USING, 0},
@@ -809,4 +808,66 @@ TEST_F(NativeCallTest, MountPolicyReceivesSourceIdentityAndRequestingObject) {
     lpcvm::ReturnStack control;
     ASSERT_EQ((*requester)->call_method(&*method, &stack, &control, 0), 1);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 14);
+}
+
+TEST_F(NativeCallTest, CallsLpcModulesWithStateKeywordsAndUsing) {
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse("int total; int add(int n, ...options) { if (n == 3) total = 0; total += n; return total; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    LpcObject::create(fabric, "lpc", program);
+    EXPECT_EQ(std::get<int64_t>(run(R"(
+        int main() {
+            mount ("lpc" => Module);
+            Module::add(3, label = 2);
+            using (Module) return ::add(4);
+        }
+    )")), 7);
+    LpcCompiler caller;
+    caller.use_fabric(fabric);
+    ASSERT_TRUE(caller.parse("mount (\"lpc\" => M); int main() { return M::add(5); }"));
+    auto calling = caller.generate_code();
+    ASSERT_NE(calling, nullptr);
+    lpcvm::Execution code(fabric);
+    ASSERT_TRUE(calling->lookup_method("main", &code));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(code.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int64_t>(stack.top()), 12);
+}
+
+TEST(FabricApplyTest, ObjectLoadingIsGuardedAndExistingObjectsBypassPolicy) {
+    class LoadingRuntime : public ManagedRuntime {
+    public:
+        int loads = 0;
+        lpcvm::ObjectHandle load_object(const lpcvm::PathType& path) override {
+            ++loads;
+            LpcCompiler compiler;
+            compiler.use_fabric(shared_from_this());
+            if (!compiler.parse("int value() { return 42; }")) return {};
+            return LpcObject::create(shared_from_this(), path.generic_string(), compiler.generate_code());
+        }
+    };
+    auto fabric = std::make_shared<LoadingRuntime>();
+    lpcvm::ObjectRef result;
+    for (const auto policy : {"int other() { return 1; }",
+            "int object_load(string name, string source, object requester) { return 0; }",
+            "int object_load(string name, string source, object requester) { return 1; }"}) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        ASSERT_TRUE(compiler.parse(policy));
+        fabric->set_master(LpcObject::create(fabric, "master", compiler.generate_code()).lock());
+        const bool allow = std::string_view(policy).find("return 1") != std::string_view::npos &&
+            std::string_view(policy).find("object_load") != std::string_view::npos;
+        EXPECT_EQ(lpcvm::apply_object_load(*fabric, result, "loaded", "caller", {}),
+            allow ? LPCVM_APPLY_SUCCESS : LPCVM_APPLY_DENIED);
+        EXPECT_EQ(fabric->loads, allow ? 1 : 0);
+    }
+    ASSERT_TRUE(result);
+    EXPECT_EQ(lpcvm::apply_object_load(*fabric, result, "loaded", "caller", {}), LPCVM_APPLY_SUCCESS);
+    EXPECT_EQ(fabric->loads, 1);
+    fabric->set_master({});
+    EXPECT_EQ(lpcvm::apply_object_load(*fabric, result, "another", "caller", {}), LPCVM_APPLY_SUCCESS);
+    EXPECT_EQ(fabric->loads, 2);
 }
