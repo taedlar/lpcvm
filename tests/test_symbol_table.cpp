@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "symbol_table.hpp"
+#include "const_pool.hpp"
+#include "fabric.hpp"
 #include <gtest/gtest.h>
 
 TEST(SymbolTableTest, TokenIndicesSurviveGrowth) {
@@ -55,4 +57,22 @@ TEST(SymbolTableTest, PushTokenPreservesChainAcrossStorageGrowth) {
     EXPECT_EQ(table.token_text(first), "a");
     EXPECT_EQ(table.token_text(second), "b");
     EXPECT_EQ(table.token_text(body), "a + b");
+}
+
+TEST(SymbolTableTest, QualifiedMethodReferencesDoNotDeclareSymbols) {
+    auto table = std::make_shared<SymbolTable>();
+    auto alias = std::make_shared<SymbolTable::Entry>("Parent", SymbolSignature{});
+    alias->resource_kind = SymbolTable::Entry::ResourceKind::INHERITANCE;
+    table->emplace("Parent", alias);
+    auto method = table->reference_method("call", alias);
+    EXPECT_EQ(method, table->reference_method("call", alias));
+    EXPECT_EQ(method->inheritance_alias, alias);
+    EXPECT_EQ(table->size(), 1u);
+    EXPECT_EQ(table->lookup("Parent.call"), nullptr);
+    EXPECT_EQ(table->lookup("call"), nullptr);
+    auto child = table->new_subscope(SymbolTable::ScopeType::BLOCK, 0);
+    EXPECT_EQ(child->lookup("Parent.call"), nullptr);
+    ManagedRuntime fabric;
+    ConstTable constants(fabric);
+    EXPECT_NO_THROW(table->emit_names(&constants));
 }

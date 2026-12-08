@@ -55,7 +55,7 @@ namespace AST {
         std::unique_ptr<ASTNode> else_body; // optional else body
     };
     struct Using {
-        std::shared_ptr<SymbolTable::Entry> mount; // mount or inheritance alias
+        std::unique_ptr<ASTNode> context; // alias Variable or object expression evaluated once on entry
         std::unique_ptr<ASTNode> body;
     };
     struct Inheritance {
@@ -149,9 +149,8 @@ namespace AST {
         std::vector<ASTNode> elts;
     };
     struct FunctionCall {
-        std::shared_ptr<SymbolTable::Entry> entry; // the function being called
+        std::shared_ptr<SymbolTable::Entry> entry; // compile-time method binding
         std::unique_ptr<ASTNode> arguments; // List
-        std::string inheritance_alias; // optional lexical direct-parent selector
     };
     struct ResourceAcquire {
         std::shared_ptr<SymbolTable::Entry> res_entry; // Resource entry
@@ -251,3 +250,6 @@ struct ASTNode {
     Storage node;
     ScannerLocation src{};
 };
+
+static_assert(sizeof(ASTNode::Storage) <= 32, "AST variant must fit within 32 bytes");
+static_assert(sizeof(ASTNode) <= 48, "ASTNode must fit within 48 bytes");

@@ -298,10 +298,10 @@ TEST_F(InheritanceTest, StaticAndDynamicLookupUseReverseDepthFirstPrecedence) {
     ASSERT_TRUE(compile("C", "inherit \"A\";"));
     ASSERT_TRUE(compile("D", R"(
         int unqualified() { return f(); }
-        int qualified() { return Left.f() * 10 + Right.f(); }
-        int dynamic() { return self->f(); }
         inherit "B" => Left;
         inherit "C" => Right;
+        int qualified() { return Left.f() * 10 + Right.f(); }
+        int dynamic() { return self->f(); }
     )"));
     EXPECT_EQ(call("D", "f"), 2);
     EXPECT_EQ(call("D", "unqualified"), 2);
@@ -346,7 +346,6 @@ TEST_F(InheritanceTest, PrivateEdgesAndMethodsAreLexical) {
         "inherit \"B\"; int bad() { return f(); }",
         "inherit \"A\" => P; int bad() { return P.hidden(); }",
         "inherit \"A\"; private int f() { return 0; }",
-        "inherit \"B\"; int bad() { return Parent.f(); }",
         "int bad() { return absent(); }"
     }) {
         LpcCompiler compiler;
@@ -509,7 +508,6 @@ TEST_F(InheritanceTest, InvalidDeclarationsAndBindingsFailExplicitly) {
     for (const auto* source : {
         "inherit \"missing\";",
         "string path; inherit path => P;",
-        "int f() { return P.missing(); }",
         "int f() { return missing(); }",
         "int f() { return .g(); }"
     }) {
@@ -521,6 +519,7 @@ TEST_F(InheritanceTest, InvalidDeclarationsAndBindingsFailExplicitly) {
     }
     LpcCompiler compiler;
     EXPECT_FALSE(compiler.parse("private public int f() { return 1; }"));
+    EXPECT_FALSE(compiler.parse("int f() { return P.missing(); }"));
 }
 
 TEST(LpcCompilerTest, MappingAggregation) {
@@ -809,6 +808,15 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
             select(target)->set(7);
             return target->get() + local() + value + calls;
         }
+        int using_run(object target) {
+            value = 20;
+            calls = 0;
+            using (select(target)) {
+                ->set(7);
+                using (target) { ->set(8); }
+                return ->get() + local() + value + calls;
+            }
+        }
         mapping keywords(object target) { return target->collect(7, 11, label = "ok"); }
         string text(object target) { return target->join("hello" + " world") + "?"; }
         int padded(object target) { return target->padded(8) + target->padded(1, 2, 99); }
@@ -816,7 +824,7 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     auto caller = lpcvm::create_shared<LpcObject>(caller_fabric, program);
-    for (const auto* method : {"run", "keywords", "text", "padded"}) {
+    for (const auto* method : {"run", "using_run", "keywords", "text", "padded"}) {
         SCOPED_TRACE(method);
         lpcvm::Execution code(caller_fabric);
         ASSERT_TRUE(program->lookup_method(method, &code));
@@ -836,6 +844,8 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
         EXPECT_EQ(code.obj_ref_, lpcvm::ObjectRef(caller));
         if (std::string_view(method) == "run")
             EXPECT_EQ(std::get<int64_t>(stack.top()), 31);
+        else if (std::string_view(method) == "using_run")
+            EXPECT_EQ(std::get<int64_t>(stack.top()), 32);
         else if (std::string_view(method) == "text")
             EXPECT_EQ(stack.top_string(), "hello world!?");
         else if (std::string_view(method) == "padded")
@@ -1619,4 +1629,28 @@ TEST(LpcCompilerTest, MappingAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
         else
             ADD_FAILURE() << "Expected numeric result";
     }, stack.top());
+}
+
+TEST_F(InheritanceTest, QualifiedCallReferencesAreNotExportedToChildren) {
+    ASSERT_TRUE(compile("A", "int f() { return 7; }"));
+    auto middle = compile("B", R"(
+        private inherit "A" => Parent;
+        int run() { return Parent.f(); }
+    )");
+    ASSERT_TRUE(middle);
+    auto child = compile("D", R"(
+        inherit "B";
+        int f() { return 99; }
+        int dynamic() { return self->f(); }
+    )");
+    ASSERT_TRUE(child);
+    EXPECT_FALSE(middle->lookup_method("f", nullptr));
+    EXPECT_FALSE(middle->lookup_method("Parent.f", nullptr));
+    EXPECT_FALSE(child->lookup_method("Parent.f", nullptr));
+    EXPECT_EQ(call("D", "run"), 7);
+    EXPECT_EQ(call("D", "dynamic"), 99);
+    LpcCompiler invalid;
+    invalid.use_fabric(fabric);
+    ASSERT_TRUE(invalid.parse("inherit \"B\"; int bad() { return f(); }"));
+    EXPECT_EQ(invalid.generate_code(), nullptr);
 }

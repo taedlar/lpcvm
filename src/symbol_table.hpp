@@ -89,6 +89,7 @@ public:
         SymbolSignature signature;
         std::optional<Definition> value; // compile-time symbol definition if available
         ResourceKind resource_kind{ResourceKind::NONE};
+        std::shared_ptr<Entry> inheritance_alias; // optional declared alias for a qualified method binding
         Entry() = default;
         Entry(std::string name, SymbolSignature signature)
             : name(std::move(name)), signature(signature) {}
@@ -168,12 +169,16 @@ public:
 
     void emit_names(ConstTable* consts) const;
 
+    // Intern a qualified call reference without declaring or exporting a method.
+    std::shared_ptr<Entry> reference_method(std::string_view name, std::shared_ptr<Entry> alias);
+
 private:
     ScopeType scope_type_;
     uint32_t overlay_base_;
     uint32_t mount_overlay_base_{0};
     std::shared_ptr<SymbolTable> enclosing_scope_;
     std::unordered_map<std::string, std::shared_ptr<Entry>> symbols_;
+    std::unordered_map<std::string, std::shared_ptr<Entry>> method_references_;
 
     std::vector<Token> tokens_;
     std::string token_arena_;

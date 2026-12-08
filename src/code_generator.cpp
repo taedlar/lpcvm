@@ -160,23 +160,31 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 emit_statement(*mount.body);
         },
         [&](const AST::Using& using_stmt) {
-            const auto& mount = using_stmt.mount;
-            if (!mount || !mount->value || !std::holds_alternative<uint32_t>(*mount->value) ||
+            const auto* variable = std::get_if<AST::Variable>(&using_stmt.context->node);
+            auto mount = variable ? variable->entry : nullptr;
+            if (mount && mount->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT &&
+                mount->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE)
+                mount = nullptr;
+            if (mount && (!mount->value || !std::holds_alternative<uint32_t>(*mount->value) ||
                 (mount->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT &&
-                 mount->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE))
+                 mount->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE)))
                 throw std::runtime_error("Using requires a mount or inheritance alias");
-            const bool native = mount->resource_kind == SymbolTable::Entry::ResourceKind::MOUNT;
-            if (native) {
-                const auto slot = std::get<uint32_t>(*mount->value);
-                emit(mount->signature.b.is_local ? F_LOAD_MOUNT : F_LOAD_GLOBAL_MOUNT, slot);
+            const bool retained = !mount || mount->resource_kind == SymbolTable::Entry::ResourceKind::MOUNT;
+            if (retained) {
+                if (mount) {
+                    const auto slot = std::get<uint32_t>(*mount->value);
+                    emit(mount->signature.b.is_local ? F_LOAD_MOUNT : F_LOAD_GLOBAL_MOUNT, slot);
+                } else {
+                    emit_expression(*using_stmt.context);
+                }
                 set_source_location(stmt);
-                emit(F_ENTER_USING);
+                emit(F_ENTER_USING, mount ? 0 : 1);
                 ++using_depth_;
             }
             using_contexts_.push_back(mount);
             emit_statement(*using_stmt.body);
             using_contexts_.pop_back();
-            if (native) {
+            if (retained) {
                 --using_depth_;
                 emit(F_EXIT_USING);
             }
@@ -388,7 +396,7 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             const auto& entry = acquisition.res_entry;
             if (!entry) {
                 if (acquisition.context == AST::ResourceAcquire::Context::INHERITANCE) {
-                    if (using_contexts_.empty() || using_contexts_.back()->resource_kind !=
+                    if (using_contexts_.empty() || !using_contexts_.back() || using_contexts_.back()->resource_kind !=
                             SymbolTable::Entry::ResourceKind::INHERITANCE)
                         throw std::runtime_error("Dot calls require an inheritance using context");
                     if (!bind_method_ || !prog_ || !prog_->const_pool())
@@ -400,7 +408,7 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                     return;
                 }
                 if (acquisition.context == AST::ResourceAcquire::Context::MODULE && !using_contexts_.empty()) {
-                    if (using_contexts_.back()->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT)
+                    if (!using_contexts_.back() || using_contexts_.back()->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT)
                         throw std::runtime_error("Module calls require a mount using context; use .method() for inheritance");
                     emit(F_LOAD_USING);
                 } else if (acquisition.context == AST::ResourceAcquire::Context::MODULE) {
@@ -409,7 +417,9 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                     import_native_method_(acquisition.res_name_idx);
                     emit(F_LOAD_GLOBAL_MOUNT, 0);
                 } else {
-                    throw std::runtime_error("Object-context method calls are not implemented");
+                    if (using_contexts_.empty() || using_contexts_.back())
+                        throw std::runtime_error("Arrow calls require an object using context");
+                    emit(F_LOAD_USING);
                 }
             } else {
                 if (entry->signature.b.data_type != T_RESOURCE ||
@@ -433,7 +443,7 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             if (keywords)
                 emit(F_AGGREGATE_MAPPING, keywords);
             set_source_location(expr);
-            emit(F_CALL_MODULE, (args.size() - keywords + (keywords != 0) + 2) |
+            emit(acquisition.context == AST::ResourceAcquire::Context::OBJECT ? F_CALL_OTHER : F_CALL_MODULE, (args.size() - keywords + (keywords != 0) + 2) |
                 (keywords ? oparg::CALL_KEYWORDS : 0));
         },
         [&](const AST::CallOther& call) {
@@ -457,8 +467,11 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                 (keywords ? oparg::CALL_KEYWORDS : 0));
         },
         [&](const AST::FunctionCall& func_call) {
-            auto func_idx = bind_method_ ? bind_method_(func_call.entry->name, func_call.inheritance_alias)
-                : std::get<uint32_t>(*func_call.entry->value);
+            const auto& entry = func_call.entry;
+            const auto alias = entry->inheritance_alias
+                ? std::string_view(entry->inheritance_alias->name) : std::string_view{};
+            auto func_idx = bind_method_ ? bind_method_(entry->name, alias)
+                : std::get<uint32_t>(*entry->value);
             set_source_location(expr);
             emit_static_call(func_idx, std::get<AST::List>(func_call.arguments->node));
         },

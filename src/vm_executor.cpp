@@ -597,16 +597,18 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             if (pc >= end_)
                 throw std::runtime_error("Missing using operand");
             oparg = (extended_arg << 8) | *pc++;
-            if (oparg != 0)
+            if (oparg > 1)
                 throw std::runtime_error("Invalid using operand");
             if (stack.size() <= fp)
-                throw std::runtime_error("Using requires a mounted resource");
+                throw std::runtime_error("Using requires an object or mounted resource");
 
             {
                 lpcvm::ObjectRef resource;
                 if (const auto* object = std::get_if<lpcvm::ObjectRef>(&stack.top())) {
                     resource = *object;
-                } else if (is_string(stack.top())) {
+                } else if (const auto* handle = std::get_if<lpcvm::ObjectHandle>(&stack.top()); handle && oparg == 1) {
+                    resource = handle->lock();
+                } else if (oparg == 0 && is_string(stack.top())) {
                     if (!fabric_)
                         throw std::runtime_error("Using a mounted resource requires a fabric");
                     const auto name = stack.top_string();
@@ -616,11 +618,13 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                     if (!resource)
                         throw std::runtime_error("Module not found: " + std::string(name));
                 } else {
-                    throw std::runtime_error("Using requires a mounted resource");
+                    throw std::runtime_error("Using requires an object or mounted resource");
                 }
 
                 if (!resource)
                     throw std::runtime_error("Using resource is null");
+                if (oparg == 1 && !dynamic_cast<LpcObject*>(&*resource))
+                    throw std::runtime_error("Using object context requires an LPC object");
                 if (!dynamic_cast<NativeModule*>(&*resource) && !dynamic_cast<LpcObject*>(&*resource))
                     throw std::runtime_error("Using resource is not a module");
                 using_contexts.push_back(std::move(resource));

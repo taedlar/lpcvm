@@ -642,14 +642,15 @@ stmt
     | comma_expr ';'
     | L_USING '(' expr4[context] ')' stmt[body]
         {
-            auto lpcc = yyget_extra(yyscanner);
             const auto* variable = std::get_if<AST::Variable>(&$context.node);
-            if (!variable || !variable->entry ||
-                (variable->entry->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT &&
-                 variable->entry->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE))
-                throw parse_error("using requires a mount or inheritance alias", yyscanner);
+            auto alias = variable ? variable->entry : nullptr;
+            if (alias && alias->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT &&
+                alias->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE) {
+                if (alias->signature.b.data_type != T_OBJECT && alias->signature.b.data_type != T_MIXED)
+                    throw parse_error("using requires a mount or inheritance alias or object", yyscanner);
+            }
             ASSIGN_AST($$, @$, AST::Using{
-                variable->entry,
+                std::make_unique<ASTNode>(std::move($context)),
                 std::make_unique<ASTNode>(std::move($body))
             });
         }
@@ -1070,13 +1071,17 @@ function_call
             if (!entry)
                 entry = std::make_shared<SymbolTable::Entry>($1, SymbolSignature{});
             entry->signature.b.referenced = 1;
-            ASSIGN_AST($$, @$, AST::FunctionCall{ std::move(entry), std::make_unique<ASTNode>(std::move($3)), {} });
+            ASSIGN_AST($$, @$, AST::FunctionCall{ std::move(entry), std::make_unique<ASTNode>(std::move($3)) });
         }
     | L_IDENTIFIER '.' L_IDENTIFIER '(' arg_list ')'
         {
-            auto entry = std::make_shared<SymbolTable::Entry>($3, SymbolSignature{});
+            auto lpcc = yyget_extra(yyscanner);
+            auto alias = lpcc->current_scope->lookup($1);
+            if (!alias || alias->resource_kind != SymbolTable::Entry::ResourceKind::INHERITANCE)
+                throw parse_error("Expected a declared inheritance alias: " + $1, @$, lpcc);
+            auto entry = lpcc->current_scope->reference_method($3, std::move(alias));
             ASSIGN_AST($$, @$, AST::FunctionCall{ std::move(entry),
-                std::make_unique<ASTNode>(std::move($5)), $1 });
+                std::make_unique<ASTNode>(std::move($5)) });
         }
     | L_NEW '(' res_acquire ')' opt_init_list
         {

@@ -115,6 +115,15 @@ An unprefixed `::method()` inside `using` dispatches only through the selected
 module. A missing method is an error rather than a fallback to the implicit
 global mount. LPC module contexts retain the acquired object as well.
 
+### Object `using` contexts
+
+`using (object_expression) { ->method(args); }` evaluates the expression once.
+`F_ENTER_USING 1` locks its object handle and retains a strong reference,
+`F_LOAD_USING` supplies the target for `F_CALL_OTHER`, and `F_EXIT_USING` releases
+the reference. Return, break, continue, and exception cleanup also release it.
+The object remains alive even if its registration is removed within the block.
+Nested contexts select the innermost context, and callees do not inherit it.
+
 ### Global mounts
 
 ```lpc

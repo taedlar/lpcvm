@@ -51,8 +51,8 @@ namespace lpcvm {
         };
         std::vector<LoopContext> loops_;
         std::size_t local_depth_ = 0; // number of block locals currently allocated
-        std::size_t using_depth_ = 0; // runtime native contexts only
-        std::vector<std::shared_ptr<SymbolTable::Entry>> using_contexts_;
+        std::size_t using_depth_ = 0; // runtime mount and object contexts
+        std::vector<std::shared_ptr<SymbolTable::Entry>> using_contexts_; // null entries denote object contexts
         CodeGenerationOptions options_;
         std::function<void(ConstPool::IndexType)> import_native_method_;
         std::function<uint32_t(std::string_view, std::string_view)> bind_method_;

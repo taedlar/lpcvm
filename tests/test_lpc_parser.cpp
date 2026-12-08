@@ -524,7 +524,7 @@ TEST(LpcParserTest, OptionalFunctionCallPrefixes) {
     }
 }
 
-TEST(LpcParserTest, UsingRequiresAMountOrInheritanceAlias) {
+TEST(LpcParserTest, UsingAcceptsAliasesAndObjectContexts) {
     LpcCompiler compiler;
     ASSERT_TRUE(compiler.parse(R"(
         void f() {
@@ -537,8 +537,9 @@ TEST(LpcParserTest, UsingRequiresAMountOrInheritanceAlias) {
     const auto& statements = std::get<AST::List>(body.stmts->node).elts;
     ASSERT_EQ(statements.size(), 2u);
     const auto& using_stmt = std::get<AST::Using>(statements[1].node);
-    ASSERT_NE(using_stmt.mount, nullptr);
-    EXPECT_EQ(using_stmt.mount->name, "Module");
+    const auto& mount = std::get<AST::Variable>(using_stmt.context->node).entry;
+    ASSERT_NE(mount, nullptr);
+    EXPECT_EQ(mount->name, "Module");
 
     LpcCompiler inheritance;
     ASSERT_TRUE(inheritance.parse(R"(
@@ -550,11 +551,11 @@ TEST(LpcParserTest, UsingRequiresAMountOrInheritanceAlias) {
         std::get<AST::FunctionDef>(inherited_defs[1].node).body->node);
     const auto& context = std::get<AST::Using>(
         std::get<AST::List>(inherited_body.stmts->node).elts[0].node);
-    EXPECT_EQ(context.mount->resource_kind, SymbolTable::Entry::ResourceKind::INHERITANCE);
+    EXPECT_EQ(std::get<AST::Variable>(context.context->node).entry->resource_kind,
+              SymbolTable::Entry::ResourceKind::INHERITANCE);
 
     for (const char* source : {
-        "int f() { int value; using (value) ; }",
-        "int f() { object value; using (value) ; }"
+        "int f() { int value; using (value) ; }"
     }) {
         SCOPED_TRACE(source);
         LpcCompiler invalid;
@@ -819,5 +820,29 @@ TEST(LpcParserTest, FunctionMountRejectsUnaliasedResources) {
         ASSERT_FALSE(compiler.messages().empty());
         EXPECT_NE(compiler.messages().back().text.find(
             "Function-local mounts require an explicit resource alias"), std::string::npos);
+    }
+}
+
+TEST(LpcParserTest, QualifiedCallsShareBindingsAndRetainDeclaredAlias) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        inherit "parent" => Parent;
+        int f() { Parent.call(); Parent.call(); }
+    )"));
+    const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
+    const auto& body = std::get<AST::Block>(std::get<AST::FunctionDef>(defs[1].node).body->node);
+    const auto& statements = std::get<AST::List>(body.stmts->node).elts;
+    const auto& first = std::get<AST::FunctionCall>(statements[0].node);
+    const auto& second = std::get<AST::FunctionCall>(statements[1].node);
+    EXPECT_EQ(first.entry, second.entry);
+    EXPECT_EQ(first.entry->name, "call");
+    EXPECT_EQ(first.entry->inheritance_alias, compiler.get_globals()->lookup("Parent"));
+    for (const char* source : {
+        "int f() { return Parent.call(); } inherit \"parent\" => Parent;",
+        "int Parent; int f() { return Parent.call(); }",
+        "mount (\"parent\" => Parent); int f() { return Parent.call(); }"
+    }) {
+        LpcCompiler invalid;
+        EXPECT_FALSE(invalid.parse(source)) << source;
     }
 }

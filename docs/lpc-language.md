@@ -167,8 +167,13 @@ the native module when called. `using(Alias)` resolves the alias on entry,
 requires a `NativeModule`, and holds a strong reference until the context exits.
 Unprefixed `::method()` calls in that context dispatch only through the held
 module; they do not fall back to the root EFUN namespace. Local unaliased mounts
-are not supported. Runtime policy substitution, LPC-module dispatch through a
-mount, and object `using` contexts are not implemented.
+are not supported. Object contexts use `using (object_expression) { ->method(args); }`. The expression
+is evaluated once on entry and its handle is locked to a strong reference until
+normal exit, return, break, continue, or an exception. Reassigning the source
+variable or removing the object registration does not change the retained context.
+Null, expired, and non-object values are rejected on entry. Object, mount, and
+inheritance contexts may nest; unprefixed calls must match the innermost context
+(`->`, `::`, and `.`, respectively). Contexts are lexical and do not pass to callees.
 
 Code generation resolves inheritance declarations through the fabric before
 binding method calls and assigns a separate state subtree to each direct slot.
@@ -267,6 +272,11 @@ For example, if `D` inherits `B`, then `C`, and `C` publicly inherits `A.f`,
 lookup selects `A.f` through `C` before considering `B.f`, even if `B` defines
 `f` directly. Lookup is by name, not argument types or arity. After selecting a
 method, an invalid call is an error; lookup does not retry another parent.
+
+The inheritance alias must be declared before a qualified call. Qualified calls
+retain a shared symbol entry referring to that alias; repeated calls in the same
+lexical scope reuse the entry. These call references are cached separately from
+symbol declarations and do not export methods to inheriting objects.
 
 `Parent.f()` applies the same recursive search to the selected parent's exposed
 methods, bypassing local methods and all sibling inheritance paths. It cannot
