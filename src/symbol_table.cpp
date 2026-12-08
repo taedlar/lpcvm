@@ -56,3 +56,19 @@ void SymbolTable::emit_names(ConstTable* consts) const {
         consts->find_or_add(key); // intern the function name in the constant pool
     }
 }
+
+std::shared_ptr<SymbolTable::Entry> SymbolTable::reference_method(
+        std::string_view name, std::shared_ptr<Entry> alias) {
+    if (!alias || alias->resource_kind != Entry::ResourceKind::INHERITANCE)
+        throw std::invalid_argument("Method reference requires an inheritance alias");
+    const auto key = alias->name + "." + std::string(name);
+    auto found = method_references_.find(key);
+    if (found != method_references_.end() && found->second->inheritance_alias == alias)
+        return found->second;
+    auto entry = std::make_shared<Entry>(std::string(name), SymbolSignature{});
+    entry->signature.b.is_function = 1;
+    entry->signature.b.referenced = 1;
+    entry->inheritance_alias = std::move(alias);
+    method_references_.insert_or_assign(key, entry);
+    return entry;
+}

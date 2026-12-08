@@ -25,6 +25,7 @@ public:
         add_method("add", signature, add);
         signature.b.num_formal_params = 1;
         add_method("echo", signature, echo);
+        add_method("drop", signature, drop);
         signature.b.is_vararg = 1;
         add_method("options", signature, options);
         finalize_methods();
@@ -39,6 +40,13 @@ private:
     }
     static int nothing(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 0; }
     static int bad_result(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; }
+    static int drop(NativeModule* self, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int) {
+        const auto handle = std::get<lpcvm::ObjectHandle>(stack->top());
+        self->retain_fabric()->destruct_object(handle);
+        stack->pop();
+        stack->push(int32_t{handle.expired() ? 0 : 1});
+        return 1;
+    }
     static int echo(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; }
     static int add(NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int n) {
         const auto integer = [](const SValue& value) {
@@ -437,7 +445,7 @@ TEST_F(NativeCallTest, ImportedMethodsRetainSourceAndRelayAcrossFabricsAndImport
 TEST_F(NativeCallTest, ExportsSignaturesAndRejectsInvalidImports) {
     auto source = lpcvm::create_shared<TestModule>(fabric, "source", 42);
     const auto exported = source->export_methods();
-    ASSERT_EQ(exported.size(), 7u);
+    ASSERT_EQ(exported.size(), 8u);
     const auto add = std::find_if(exported.begin(), exported.end(), [](const auto& entry) {
         return entry.name->view() == "add";
     });
@@ -870,4 +878,80 @@ TEST(FabricApplyTest, ObjectLoadingIsGuardedAndExistingObjectsBypassPolicy) {
     fabric->set_master({});
     EXPECT_EQ(lpcvm::apply_object_load(*fabric, result, "another", "caller", {}), LPCVM_APPLY_SUCCESS);
     EXPECT_EQ(fabric->loads, 2);
+}
+
+TEST_F(NativeCallTest, ObjectUsingRetainsContextAcrossCallsAndReleasesOnEveryExit) {
+    LpcCompiler target_compiler;
+    ASSERT_TRUE(target_compiler.parse("int value(int n, ...rest) { return n; }"));
+    auto target_program = target_compiler.generate_code();
+    ASSERT_NE(target_program, nullptr);
+    for (const auto* ending : {"", "return result;", "break;", "continue;", "result = 1 / 0;"}) {
+        SCOPED_TRACE(ending);
+        auto handle = LpcObject::create(fabric, "target", target_program);
+        LpcCompiler compiler;
+        const auto source = std::string(R"(
+            int main(object target) {
+                mount ("test" => Module);
+                int result;
+                int i;
+                i = 0;
+                while (i < 1) {
+                    i++;
+                    using (target) {
+                        result = Module::drop(target);
+                        using (Module) { result += ::value(); }
+                        result += ->value(12, label = 1);
+                        target = 0;
+                        result += ->value(3);
+        )") + ending + R"(
+                    }
+                }
+                return result;
+            }
+        )";
+        ASSERT_TRUE(compiler.parse(source));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        lpcvm::Execution code(fabric);
+        ASSERT_TRUE(program->lookup_method("main", &code));
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        stack.push(handle);
+        if (std::string_view(ending) == "result = 1 / 0;") {
+            EXPECT_THROW(code.execute(control, stack, 1), std::runtime_error);
+        } else {
+            ASSERT_EQ(code.execute(control, stack, 1), 1);
+            EXPECT_EQ(std::get<int64_t>(stack.top()), 23);
+            EXPECT_TRUE(control.empty());
+        }
+        EXPECT_TRUE(handle.expired());
+    }
+}
+
+TEST_F(NativeCallTest, ObjectUsingRejectsInvalidAndExpiredContexts) {
+    for (const SValue value : {SValue(int32_t{0}), SValue(lpcvm::ObjectHandle{})}) {
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse("int main(mixed target) { using (target) return ->value(); }"));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        lpcvm::Execution code(fabric);
+        ASSERT_TRUE(program->lookup_method("main", &code));
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        stack.push(value);
+        EXPECT_THROW(code.execute(control, stack, 1), std::runtime_error);
+    }
+}
+
+TEST_F(NativeCallTest, ObjectUsingCallsRequireMatchingLexicalContext) {
+    for (const char* source : {
+        "int main() { return ->value(); }",
+        "int main(object target) { using (target) return ::value(); }",
+        "int main(object target) { using (target) return .value(); }",
+        "int main() { mount (\"test\" => M); using (M) return ->value(); }"
+    }) {
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(source));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+    }
 }

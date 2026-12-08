@@ -78,3 +78,5 @@ struct svalue_pair_t {
 int compare_svalues(const SValue& a, const SValue& b);
 
 } // namespace lpcvm
+
+static_assert(sizeof(lpcvm::svalue_t) <= 16, "lpcvm::svalue_t must fit within 16 bytes");
