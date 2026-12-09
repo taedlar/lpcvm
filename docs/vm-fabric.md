@@ -105,32 +105,16 @@ names and null fabrics. Objects hold only a weak fabric reference, avoiding an
 ownership cycle with the object table. Unused interned names remain until sweeping
 or fabric destruction.
 
-## Resource mount policy
+## Applying fabric policies
 
-`set_master(ObjectRef)` retains a policy object; `get_master()` retrieves it.
-Set an empty reference to restore the default behavior. The free function
-`lpcvm::apply_resource_mount(fabric, resource, request, source_file, requester)` in `fabric_apply.hpp`
-returns a status and writes the actual resource name to `resource`.
+`set_master(ObjectRef)` installs a policy object; `get_master()` retrieves it.
+Set an empty reference to restore the default behavior.
 
-With no master, it returns `LPCVM_APPLY_SUCCESS` and interns the request as an
-`LpcStringRef`. With a master, it calls `resource_mount(request, source_file, requester)` on isolated data and return stacks.
-The source identity comes from the host-supplied compilation path, independently
-of debug locations and `#line` directives (empty when unknown). The program
-retains a constant-pool index to the already interned filename, without a separate
-string allocation. The requester
-is passed as an LPC object handle; the apply call retains its object reference
-while the policy runs. Global mounts have no requesting object yet; local mounts
-pass the current object, or an empty handle for objectless execution. Inherited
-methods use the source identity of their defining program and the current object. A single string result (including
-buffer or temporary strings) is interned in the requesting fabric. Missing
-hooks, unavailable policy fabrics, and non-string or invalid result counts return
-`LPCVM_APPLY_DENIED` and clear the output; exceptions propagate. No installed
-policy failure falls back to the default. Resource existence is checked by the
-mount consumer, not by this name-resolution function.
-
-Global mounts apply the policy during compilation, including unaliased imports.
-Local mounts apply it at binding time and retain the resolved name for later
-resource calls. A later policy change does not alter already bound mounts.
+Policy integrations use dedicated apply functions declared in `fabric_apply.hpp`.
+These functions invoke policy hooks, validate results, and report status; callers
+should not call policy hooks directly. New policy types should follow this pattern.
+See [Fabric Apply Functions](vm-fabric-apply.md) for the function contracts and
+behavior details.
 
 ## class `lpcvm::Sandbox`
 

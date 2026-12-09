@@ -24,6 +24,7 @@
 ## Bytecode and Runtime Fabric
 
 - Keep bytecode execution language-neutral. High-level policies, including possible LPC master-object hooks, belong at the fabric boundary.
+- When changing `fabric_apply.hpp`, `fabric_apply.cpp`, or their callers, keep [vm-fabric-apply.md](../docs/vm-fabric-apply.md) aligned with the implemented behavior.
 - Define opcodes in `vm_opcodes.hpp` and handlers in `vm_executor.cpp`; keep emission, decoding, stack effects, and tests consistent.
 - Store literal constants in the constant pool and load them by index. Instruction arguments also encode slot indices, counts, operation selectors, and branch offsets.
 - Address arguments and locals relative to the frame pointer in `DataStack`; address instance variables relative to the state offset in `ObjectState`.
