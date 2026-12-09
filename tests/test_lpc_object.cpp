@@ -35,6 +35,47 @@ TEST(LpcSharedPtrTest, DynamicCastRetainsSuccessfulCastsOnly) {
     EXPECT_TRUE(handle.expired());
 }
 
+TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler parent_compiler;
+    ASSERT_TRUE(parent_compiler.parse(
+        "int inherited() { return 1; } private int hidden_parent() { return 2; }"));
+    auto parent = parent_compiler.generate_code();
+    ASSERT_NE(parent, nullptr);
+
+    LpcCompiler child_compiler;
+    ASSERT_TRUE(child_compiler.parse(
+        "int value; public int visible() { return 3; } "
+        "private int hidden() { return 4; }"));
+    auto child = child_compiler.generate_code();
+    ASSERT_NE(child, nullptr);
+    child->inherit_from(parent);
+
+    lpcvm::ObjectRef object = lpcvm::create_shared<LpcObject>(runtime, child);
+    auto query = [&](const char* name) {
+        auto id = runtime->make_shared_string(name);
+        return object->query_member(&*id);
+    };
+    EXPECT_EQ(query("visible"), lpcvm::Object::Method);
+    EXPECT_EQ(query("inherited"), lpcvm::Object::Method);
+    EXPECT_EQ(query("hidden"), lpcvm::Object::NotSupported);
+    EXPECT_EQ(query("hidden_parent"), lpcvm::Object::NotSupported);
+    EXPECT_EQ(query("value"), lpcvm::Object::NotSupported);
+    EXPECT_EQ(query("missing"), lpcvm::Object::NotSupported);
+    EXPECT_EQ(object->query_member(nullptr), lpcvm::Object::NotSupported);
+
+    SymbolSignature private_inheritance{};
+    private_inheritance.b.is_private = true;
+    auto private_child = std::make_shared<ObjectClass>();
+    private_child->inherit_from(parent, private_inheritance);
+    lpcvm::ObjectRef private_object = lpcvm::create_shared<LpcObject>(runtime, private_child);
+    auto inherited = runtime->make_shared_string("inherited");
+    EXPECT_EQ(private_object->query_member(&*inherited), lpcvm::Object::NotSupported);
+
+    lpcvm::ObjectRef empty = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    EXPECT_EQ(empty->query_member(&*inherited), lpcvm::Object::NotSupported);
+}
+
 TEST(LpcObjectTest, CallMethodExecutesWithArgumentsStateAndFabric) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;

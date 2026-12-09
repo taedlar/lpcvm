@@ -295,6 +295,8 @@ public:
     ~LpcObject();
 
     std::string_view name() const override { return name_ ? name_->view() : std::string_view{}; }
+    // member_identity must point to an LpcString, or be null.
+    MemberType query_member(void* member_identity) const override;
     // func_identity must point to an LpcString. Returns the number of results,
     // or -1 without changing either stack if the request cannot be dispatched.
     // Exceptions raised during bytecode execution propagate to the caller.
