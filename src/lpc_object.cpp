@@ -17,6 +17,13 @@ LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass
 
 LpcObject::~LpcObject() = default;
 
+LpcObject::MemberType LpcObject::query_member(void* member_identity) const {
+    if (!member_identity || !program_)
+        return NotSupported;
+    return program_->lookup_method(static_cast<LpcString*>(member_identity)->view(), nullptr)
+        ? Method : NotSupported;
+}
+
 int LpcObject::call_method(void* func_identity, lpcvm::DataStack* data_stack,
                            lpcvm::ReturnStack* return_stack, int num_args) {
     if (!func_identity || !data_stack || !return_stack || !program_ ||

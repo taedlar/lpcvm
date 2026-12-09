@@ -449,6 +449,15 @@ public:
      */
     virtual std::string_view name() const { return std::string_view{}; }
 
+    enum MemberType: uint8_t {
+        NotSupported = 0,
+        Property,
+        Method,
+        Prototype
+    };
+
+    virtual MemberType query_member(void* member_identity) const { return NotSupported; }
+
     /**
      * @brief Call a method function on the object by its identifier.
      *   In LPCVM, if both caller and callee are bytecode-compiled objects, the call is optimized with the F_CALL_OTHER opcode.
