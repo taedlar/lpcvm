@@ -27,7 +27,8 @@ int apply_resource_mount(
     LpcStringRef& resource,
     std::string_view request,
     std::string_view source_file,
-    ObjectRef requester);
+    ObjectRef requester,
+    const PathType* load_path = nullptr);
 ```
 
 This resolves a requested resource name; it does not check whether that resource
@@ -72,7 +73,9 @@ object is not already registered.
   unavailable policy fabric, invalid result count, or any other result denies
   the request.
 - Without a master, loading is permitted. After permission, it calls
-  `fabric.load_object(PathType(name))`. A returned object is assigned to
+  `fabric.load_object(PathType(name))`, or `fabric.load_object(*load_path)`
+  if a source path is supplied. The supplied path does not change lookup or
+  the name presented to policy. A returned object is assigned to
   `object` and returns success; an empty result returns
   `LPCVM_APPLY_RESOURCE_NOT_FOUND`.
 - On denied and not-found results, `object` is empty. Exceptions from the policy

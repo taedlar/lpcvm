@@ -13,6 +13,22 @@ std::shared_ptr<ObjectClass> ManagedRuntime::resolve_inheritance(std::string_vie
     return blueprint->program();
 }
 
+lpcvm::ObjectHandle ManagedRuntime::clone_object(lpcvm::ObjectHandle blueprint) {
+    const auto object = blueprint.lock();
+    if (!object)
+        return {};
+    const auto* source = dynamic_cast<LpcObject*>(&**object);
+    if (!source || !source->program())
+        throw std::invalid_argument("clone_object requires an LPC object with a program");
+    std::string name;
+    do {
+        if (clone_counter_ == UINT64_MAX)
+            throw std::overflow_error("Clone name counter exhausted");
+        name = std::string(source->name()) + "#" + std::to_string(++clone_counter_);
+    } while (find_object(name));
+    return LpcObject::create(shared_from_this(), name, source->program());
+}
+
 ManagedRuntime::~ManagedRuntime() {
     // External container references can outlive the runtime.
     while (gc_head_) {

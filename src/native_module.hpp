@@ -17,14 +17,15 @@
 class NativeModule: public lpcvm::Object {
 public:
     using NativeMethod = int (*)(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int);
+    using NativePrototype = int (*)(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int);
 
     explicit NativeModule(std::shared_ptr<FabricType> sb)
         : lpcvm::Object(std::move(sb)) {}
     virtual ~NativeModule() = default;
 
-    // Register methods during sandbox/module initialization.
-    // Call finalize_methods() once after registration.
+    // Register methods and prototypes before finalizing. Names share one namespace.
     void add_method(std::string_view name, SymbolSignature signature, NativeMethod method);
+    void add_prototype(std::string_view name, NativePrototype prototype);
 
     struct ExportedMethod {
         LpcStringRef name;
@@ -38,8 +39,11 @@ public:
 
     void finalize_methods();
 
+    MemberType query_member(void* member_identity) const override;
     int call_method(void* func_identity, lpcvm::DataStack* data_stack,
-                    lpcvm::ReturnStack* return_stack, int num_args) override;
+                    lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords = false) override;
+    int clone_prototype(void* member_identity, lpcvm::DataStack* data_stack,
+                        lpcvm::ReturnStack* return_stack, int num_initializers) override;
 
 private:
     struct MethodEntry {
@@ -56,4 +60,9 @@ private:
 
     bool finalized_ = false;
     std::vector<MethodEntry> methods_;
+    struct PrototypeEntry {
+        LpcStringRef name;
+        NativePrototype factory;
+    };
+    std::vector<PrototypeEntry> prototypes_;
 };

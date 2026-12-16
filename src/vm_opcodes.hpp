@@ -55,19 +55,23 @@
     X(F_EXIT_USING) \
     X(F_LOAD_USING) \
     X(F_CALL_OTHER) \
+    X(F_CLONE_PACKAGE) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
 /// F_LOAD_GLOBAL_MOUNT pushes the object retained in a class mount slot.
-/// F_ENTER_USING 0 consumes a module name or object; 1 consumes an LPC object reference
+/// F_ENTER_USING 0 consumes a module name or object; 1 consumes an object reference
 /// or handle. It retains the acquired object until context exit.
 /// F_EXIT_USING releases the innermost retained context.
 /// F_LOAD_USING pushes the innermost retained context for a module or remote call.
 /// F_CALL_MODULE consumes [module name or object, method name, arguments...] and pushes one result
 /// (void for a native method returning no values). Operand is the total slot count.
-/// F_CALL_OTHER consumes [LPC object, shared method name, arguments...].
+/// F_CALL_OTHER consumes [object, shared method name, arguments...].
 /// Operand is the total slot count, optionally ORed with CALL_KEYWORDS.
 /// Returns one expression value (void when the method returns no values).
+/// F_CLONE_PACKAGE consumes [package name or object, member name, (key, value)...],
+/// where a void key denotes a positional initializer. Its operand is the pair count.
+/// It pushes the cloned object's handle.
 /// F_COPY duplicates the value at the given depth (zero is the top).
 /// F_ROTATE rotates the top argument values one position left.
 /// F_LOAD_INDEX: [container, index] -> [value] (0), or [container, index, value] (1).

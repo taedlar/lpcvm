@@ -4,7 +4,9 @@
 #include "vm_sandbox.hpp"
 #include "vm_executor.hpp"
 #include "lpc_compiler.hpp"
+#include "native_module.hpp"
 #include "object_class.hpp"
+#include "object_state.hpp"
 #include <gtest/gtest.h>
 #include <cerrno>
 #include <filesystem>
@@ -391,6 +393,7 @@ TEST_F(SandboxFileTest, ModuleCallsLoadOnceAndRetainState) {
             mount ("std/module" => Local);
             using (Local) return ::get();
         }
+
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
@@ -420,4 +423,162 @@ TEST_F(SandboxFileTest, ModuleCallsLoadOnceAndRetainState) {
     stack.pop();
     EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
     EXPECT_TRUE(sandbox->find_object("std/module").expired());
+}
+
+TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
+    std::ofstream(root / "std/base.lpc") << "int inherited; int parent() { return inherited; }";
+    std::ofstream(root / "std/player.lpc") <<
+        "inherit \"/std/base\"; int first; string label; int last; "
+        "int get() { return first + last; } string text() { return label; }";
+    // The source must win over an extensionless file with the same name.
+    std::ofstream(root / "std/player") << "int wrong() { return 1; }";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("/std/" => Package);
+        object make() { return new(Package::player){ 7, label = "a" + "b", last = 9 }; }
+        object local() {
+            mount ("std/" => Local);
+            using (Local) return new(::player){ last = 2, first = 3 };
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr) << (compiler.messages().empty() ? "" : compiler.messages().back().text);
+    auto call = [&](const char* method) {
+        Execution entry(sandbox);
+        EXPECT_TRUE(program->lookup_method(method, &entry));
+        DataStack stack;
+        ReturnStack control;
+        EXPECT_EQ(entry.execute(control, stack), 1);
+        EXPECT_TRUE(control.empty());
+        return std::get<ObjectHandle>(stack.top());
+    };
+    const auto first = call("make");
+    const auto second = call("local");
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_FALSE(first == second);
+    const auto blueprint = sandbox->find_object("std/player").lock();
+    ASSERT_TRUE(blueprint);
+    const auto first_ref = first.lock();
+    const auto second_ref = second.lock();
+    auto* a = dynamic_cast<LpcObject*>(&**first_ref);
+    auto* b = dynamic_cast<LpcObject*>(&**second_ref);
+    auto* base = dynamic_cast<LpcObject*>(&**blueprint);
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(base, nullptr);
+    EXPECT_EQ(a->program(), b->program());
+    EXPECT_EQ(a->program(), base->program());
+    EXPECT_EQ(std::get<uint32_t>((*a->state())[0]), 7u);
+    EXPECT_EQ(std::get<LpcStringRef>((*a->state())[1])->view(), "ab");
+    EXPECT_EQ(std::get<uint32_t>((*a->state())[2]), 9u);
+    EXPECT_EQ(std::get<uint32_t>((*b->state())[0]), 3u);
+    EXPECT_EQ(std::get<uint32_t>((*b->state())[2]), 2u);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>((*a->state())[3]));
+    EXPECT_TRUE(std::holds_alternative<std::monostate>((*base->state())[0]));
+}
+
+TEST_F(SandboxFileTest, PackageNewRejectsInvalidInputsAndHonorsLoadPolicy) {
+    std::ofstream(root / "std/player.lpc") << "int first; int second;";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    compiler.set_filename("caller.lpc");
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("std/" => Package);
+        mount ("std/player" => NotPackage);
+        object missing() { return new(Package::missing); }
+        object wrong() { return new(NotPackage::player); }
+        object extra() { return new(Package::player){1, 2, 3}; }
+        object unknown() { return new(Package::player){missing = 1}; }
+        object duplicate() { return new(Package::player){1, first = 2}; }
+        object denied() { return new(Package::player); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto run = [&](const char* method) {
+        Execution entry(sandbox);
+        EXPECT_TRUE(program->lookup_method(method, &entry));
+        DataStack stack;
+        ReturnStack control;
+        return entry.execute(control, stack);
+    };
+    for (const char* method : {"missing", "wrong", "extra", "unknown", "duplicate"}) {
+        SCOPED_TRACE(method);
+        EXPECT_THROW(run(method), std::runtime_error);
+    }
+    for (const auto& [name, object] : sandbox->objects())
+        EXPECT_EQ(name.find('#'), std::string_view::npos);
+    sandbox->destruct_object(sandbox->find_object("std/player"));
+    LpcCompiler policy;
+    policy.use_fabric(sandbox);
+    ASSERT_TRUE(policy.parse(R"(
+        int object_load(string name, string source, object requester) { return 0; }
+    )"));
+    auto policy_program = policy.generate_code();
+    ASSERT_NE(policy_program, nullptr);
+    sandbox->set_master(LpcObject::create(sandbox, "master", policy_program).lock());
+    EXPECT_THROW(run("denied"), std::runtime_error);
+    EXPECT_FALSE(sandbox->find_object("std/player"));
+}
+
+TEST_F(SandboxFileTest, PackageNewUsesMappedMountAndLoadPolicyOnce) {
+    std::ofstream(root / "std/player.lpc") << "int value;";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    struct Policy : NativeModule {
+        using NativeModule::NativeModule;
+        int mounts = 0;
+        int loads = 0;
+    };
+    auto master = lpcvm::create_shared<Policy>(sandbox);
+    SymbolSignature signature{};
+    signature.b.is_function = 1;
+    signature.b.num_formal_params = 3;
+    signature.b.data_type = T_STRING;
+    master->add_method("resource_mount", signature,
+        [](NativeModule* module, DataStack* stack, ReturnStack*, int count) {
+            ++static_cast<Policy*>(module)->mounts;
+            EXPECT_EQ(stack->string_at(0), "requested");
+            EXPECT_EQ(stack->string_at(1), "caller.lpc");
+            auto requester = std::get<ObjectHandle>((*stack)[2]).lock();
+            EXPECT_TRUE(requester);
+            stack->pop_n(count);
+            stack->push_temp_string("/std/");
+            return 1;
+        });
+    signature.b.data_type = T_INT;
+    master->add_method("object_load", signature,
+        [](NativeModule* module, DataStack* stack, ReturnStack*, int count) {
+            ++static_cast<Policy*>(module)->loads;
+            EXPECT_EQ(stack->string_at(0), "std/player");
+            EXPECT_EQ(stack->string_at(1), "caller.lpc");
+            auto requester = std::get<ObjectHandle>((*stack)[2]).lock();
+            EXPECT_TRUE(requester);
+            stack->pop_n(count);
+            stack->push(int32_t{1});
+            return 1;
+        });
+    master->finalize_methods();
+    sandbox->set_master(master);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    compiler.set_filename("caller.lpc");
+    ASSERT_TRUE(compiler.parse(R"(
+        object make() { mount ("requested" => Package); return new(Package::player); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    const auto caller = LpcObject::create(sandbox, "caller", program).lock();
+    ASSERT_TRUE(caller);
+    const auto method = sandbox->make_shared_string("make");
+    for (int i = 0; i < 2; ++i) {
+        DataStack stack;
+        ReturnStack control;
+        ASSERT_EQ((*caller)->call_method(&*method, &stack, &control, 0), 1);
+        EXPECT_TRUE(std::get<ObjectHandle>(stack.top()));
+    }
+    EXPECT_EQ(master->mounts, 2);
+    EXPECT_EQ(master->loads, 1);
 }

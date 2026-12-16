@@ -25,7 +25,7 @@ LpcObject::MemberType LpcObject::query_member(void* member_identity) const {
 }
 
 int LpcObject::call_method(void* func_identity, lpcvm::DataStack* data_stack,
-                           lpcvm::ReturnStack* return_stack, int num_args) {
+                           lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords) {
     if (!func_identity || !data_stack || !return_stack || !program_ ||
         num_args < 0 || static_cast<std::size_t>(num_args) > data_stack->size())
         return -1;
@@ -36,7 +36,7 @@ int LpcObject::call_method(void* func_identity, lpcvm::DataStack* data_stack,
 
     entry.self_ = state_.get();
     entry.obj_ref_ = LpcObjectRef::retain(this);
-    return entry.execute(*return_stack, *data_stack, static_cast<std::size_t>(num_args));
+    return entry.execute(*return_stack, *data_stack, static_cast<std::size_t>(num_args), has_keywords);
 }
 
 LpcObject::HandleType LpcObject::create(std::shared_ptr<FabricType> sb, std::string_view name, std::shared_ptr<ObjectClass> program) {

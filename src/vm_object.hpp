@@ -461,17 +461,33 @@ public:
     /**
      * @brief Call a method function on the object by its identifier.
      *   In LPCVM, if both caller and callee are bytecode-compiled objects, the call is optimized with the F_CALL_OTHER opcode.
-     * @param func_identity A pointer identifying the function to call (e.g. a fabric-interned shared string).
+     * @param func_identity A pointer to an LpcString interned in the receiver's fabric.
      * @param data_stack The data stack for argument passing and return values.
      * @param return_stack The return stack for managing call frames.
      * @param num_args The number of arguments passed to the function.
+     * @param has_keywords Whether the last argument is a keyword mapping.
      * @return The result of the function call, or -1 if the function calling fails or is not implemented for this object.
      *   If the function is successfully called, arguments on the data stack should be consumed and the return
      *   value should reflect the outcome of the call: 0 for no return value, positive for number of return values.
-     *   If function calling fails or is not implemented, the data stack and return stack should remain unchanged. The caller
-     *   is responsible for checking the return value to determine if the call was successful.
+     *   On success the return stack has its original depth. If dispatch fails or is
+     *   not implemented, both stacks remain unchanged and -1 is returned.
+     *   Exceptions propagate. Temporary strings belong to the data stack and
+     *   must be materialized before being retained.
      */
-    virtual int call_method (void* func_identity, DataStack* data_stack, ReturnStack* return_stack, int num_args) { return -1; }
+    virtual int call_method (void* func_identity, DataStack* data_stack, ReturnStack* return_stack,
+                             int num_args, bool has_keywords = false) { return -1; }
+
+    /**
+     * Clone a named Prototype member of this package. The top 2*num_initializers
+     * slots are key/value pairs in source order; a void key denotes a positional
+     * initializer. On success consume the pairs, push one registered object
+     * handle and return 1. Return -1 without changing either stack when the
+     * prototype is unavailable. Invalid initializers and construction failures
+     * throw; factories must clean up any partially registered object.
+     * Identities are LpcString pointers interned in this object's fabric.
+     */
+    virtual int clone_prototype(void* member_identity, DataStack* data_stack,
+                                ReturnStack* return_stack, int num_initializers) { return -1; }
 
     std::shared_ptr<FabricType> retain_fabric() const noexcept { return weak_fabric_.lock(); }
 

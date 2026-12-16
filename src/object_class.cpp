@@ -42,6 +42,16 @@ std::optional<ObjectClass::SourceLocation> ObjectClass::lookup_source_location(c
 
 ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* globals)
     : num_variables_(num_vars) {
+    if (globals) {
+        variable_names_.resize(num_vars);
+        for (const auto& [name, entry] : globals->symbols()) {
+            if (!entry->signature.b.is_function && !entry->signature.b.is_const &&
+                entry->signature.b.data_type != T_RESOURCE &&
+                entry->signature.b.data_type != T_INHERITANCE && entry->value &&
+                std::holds_alternative<uint32_t>(*entry->value))
+                variable_names_.at(std::get<uint32_t>(*entry->value)) = name;
+        }
+    }
     if (consts) {
         if (globals) {
             globals->emit_names(consts);

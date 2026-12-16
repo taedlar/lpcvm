@@ -27,6 +27,20 @@ TEST(VMExecutorTest, DefaultExecutionIsEmpty) {
     EXPECT_EQ(code.execute(control, stack), 0);
 }
 
+TEST(VMExecutorTest, ClonePackageRejectsMalformedBytecode) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    for (const std::vector<uint8_t>& bytecode : {
+            std::vector<uint8_t>{F_CLONE_PACKAGE},
+            std::vector<uint8_t>{F_CLONE_PACKAGE, 0},
+            std::vector<uint8_t>{F_PUSH_N, 2, F_CLONE_PACKAGE, 1}}) {
+        lpcvm::Execution code(fabric);
+        code.binding(fabric, bytecode.data(), bytecode.size());
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        EXPECT_THROW(code.execute(control, stack), std::runtime_error);
+    }
+}
+
 TEST(VMExecutorTest, ExecutionAndCopyRetainFabric) {
     auto fabric = std::make_shared<ManagedRuntime>();
     std::weak_ptr<ManagedRuntime> lifetime = fabric;

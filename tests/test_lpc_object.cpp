@@ -134,6 +134,32 @@ TEST(LpcObjectTest, CallMethodRejectsInvalidRequestsWithoutChangingStacks) {
     EXPECT_EQ(control.top().vbp, 3u);
 }
 
+TEST(LpcObjectTest, CallMethodDistinguishesKeywordAndPositionalMappings) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("mapping collect(...rest) { return rest; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto object = lpcvm::create_shared<LpcObject>(runtime, program);
+    auto method = runtime->make_shared_string("collect");
+    auto mapping = runtime->make_container<LpcMappingRef>();
+    const auto key = runtime->make_shared_string("label");
+    (*mapping)[{key}].value = int32_t{42};
+    for (bool keyword : {false, true}) {
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        stack.push(mapping);
+        ASSERT_EQ(object->call_method(&*method, &stack, &control, 1, keyword), 1);
+        auto result = std::get<LpcMappingRef>(stack.top());
+        const auto* entry = result->find({keyword ? SValue(key) : SValue(int32_t{0})});
+        ASSERT_NE(entry, nullptr);
+        if (keyword)
+            EXPECT_EQ(std::get<int32_t>(entry->value), 42);
+        else
+            EXPECT_EQ(std::get<LpcMappingRef>(entry->value), mapping);
+    }
+}
+
 TEST(LpcObjectTest, CallMethodPropagatesExceptionWithObjectContext) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;

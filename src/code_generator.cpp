@@ -391,6 +391,41 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             set_source_location(expr);
             emit(F_BINARY_OP, bin_op.arg);
         },
+        [&](const AST::New& creation) {
+            if (!creation.blueprint || !creation.arg_list)
+                throw std::runtime_error("New requires a package member and initializer list");
+            const auto* acquisition = std::get_if<AST::ResourceAcquire>(&creation.blueprint->node);
+            const auto* args = std::get_if<AST::List>(&creation.arg_list->node);
+            if (!acquisition || !args || acquisition->context != AST::ResourceAcquire::Context::MODULE)
+                throw std::runtime_error("New requires a package resource");
+            const auto& entry = acquisition->res_entry;
+            if (entry) {
+                if (entry->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT ||
+                    !entry->value || !std::holds_alternative<uint32_t>(*entry->value))
+                    throw std::runtime_error("New requires a mounted package alias");
+                emit(entry->signature.b.is_local ? F_LOAD_MOUNT : F_LOAD_GLOBAL_MOUNT,
+                     std::get<uint32_t>(*entry->value));
+            } else {
+                if (using_contexts_.empty() || !using_contexts_.back() ||
+                    using_contexts_.back()->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT)
+                    throw std::runtime_error("New requires a package using context");
+                emit(F_LOAD_USING);
+            }
+            emit(F_CONST_STR, acquisition->res_name_idx);
+            for (const auto& arg : args->elts) {
+                if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
+                    emit(F_CONST_STR, keyword->idx);
+                    emit_expression(*keyword->value);
+                } else {
+                    emit(F_PUSH_N, 1);
+                    emit_expression(arg);
+                }
+            }
+            if (args->elts.size() > UINT32_MAX)
+                throw std::length_error("Too many object initializers");
+            set_source_location(expr);
+            emit(F_CLONE_PACKAGE, static_cast<uint32_t>(args->elts.size()));
+        },
         [&](const AST::ResourceCall& call) {
             const auto& acquisition = std::get<AST::ResourceAcquire>(call.acquisition->node);
             const auto& entry = acquisition.res_entry;

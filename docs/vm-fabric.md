@@ -141,8 +141,9 @@ path under its mudlib root, adds `.lpc` when no extension is supplied, and loads
 a missing parent. Recursive loading cycles and cyclic selected blueprint graphs
 are rejected. Each compiled child retains the selected parent generations.
 
-`clone_object()` creates a new instance from an existing blueprint, sharing its
-`ObjectClass` but with separate state. Both operations register the object in the
+The inherited `ManagedRuntime::clone_object()` creates a new instance from an
+existing LPC blueprint, sharing its `ObjectClass` but with separate state.
+Hosts can override this service. Both operations register the object in the
 inherited object table from `ManagedRuntime`.
 These operations require a shared-owned sandbox, created with
 `std::make_shared<lpcvm::Sandbox>(root)`. Calling object loading or cloning without

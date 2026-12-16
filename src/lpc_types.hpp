@@ -301,7 +301,7 @@ public:
     // or -1 without changing either stack if the request cannot be dispatched.
     // Exceptions raised during bytecode execution propagate to the caller.
     int call_method(void* func_identity, lpcvm::DataStack* data_stack,
-                    lpcvm::ReturnStack* return_stack, int num_args) override;
+                    lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords = false) override;
     ObjectState* state() const noexcept { return state_.get(); }
     std::shared_ptr<ObjectClass> program() const noexcept { return program_; }
 

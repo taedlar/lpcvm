@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -33,6 +34,7 @@ public:
     const LpcStringRef& get_mount_name(std::size_t index) const { return mount_names_.at(index); }
     std::size_t num_variables() const { return num_variables_; }
     std::size_t num_variables_inheriting() const;
+    const std::vector<std::string>& variable_names() const { return variable_names_; }
 
     const uint8_t* bytecode() const { return bytecode_.data(); }
     const ConstPool* const_pool() const { return const_pool_.get(); }
@@ -72,6 +74,7 @@ private:
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;
     std::size_t num_variables_; // (not including inherited variables)
+    std::vector<std::string> variable_names_; // indexed by local variable slot
 
     // debug information
     std::map<std::size_t, SourceLocation> source_locations_;

@@ -41,7 +41,7 @@ int apply_resource_mount(ManagedRuntime& sb, LpcStringRef& resource, std::string
 }
 
 int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view name,
-        std::string_view source_file, ObjectRef requester) {
+        std::string_view source_file, ObjectRef requester, const PathType* load_path) {
     object = sb.find_object(name).lock();
     if (object) return LPCVM_APPLY_SUCCESS;
     const auto requested = sb.make_shared_string(name);
@@ -64,7 +64,7 @@ int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view na
         }, stack.top());
         if (!allowed) return LPCVM_APPLY_DENIED;
     }
-    object = sb.load_object(lpcvm::PathType(std::string(requested->view()))).lock();
+    object = sb.load_object(load_path ? *load_path : PathType(std::string(requested->view()))).lock();
     return object ? LPCVM_APPLY_SUCCESS : LPCVM_APPLY_RESOURCE_NOT_FOUND;
 }
 

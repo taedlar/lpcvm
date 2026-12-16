@@ -75,6 +75,76 @@ private:
     }
 };
 
+class NativeThing : public lpcvm::Object {
+public:
+    NativeThing(std::shared_ptr<ManagedRuntime> fabric, std::string name, int32_t value)
+        : Object(std::move(fabric)), name_(std::move(name)), value_(value) {}
+    std::string_view name() const override { return name_; }
+    int call_method(void* identity, lpcvm::DataStack* stack, lpcvm::ReturnStack*,
+                    int count, bool has_keywords) override {
+        const auto fabric = retain_fabric();
+        const auto value_name = fabric->make_shared_string("value");
+        const auto flag_name = fabric->make_shared_string("flag");
+        const auto void_name = fabric->make_shared_string("nothing");
+        if (identity == &*value_name && count == 0) {
+            stack->push(value_);
+            return 1;
+        }
+        if (identity == &*flag_name) {
+            stack->pop_n(count);
+            stack->push(int32_t{has_keywords ? 1 : 0});
+            return 1;
+        }
+        if (identity == &*void_name && count == 0)
+            return 0;
+        return -1;
+    }
+private:
+    std::string name_;
+    int32_t value_;
+};
+
+class PrototypePackage : public NativeModule {
+public:
+    explicit PrototypePackage(std::shared_ptr<ManagedRuntime> fabric) : NativeModule(std::move(fabric)) {
+        add_prototype("Widget", create_widget);
+        add_prototype("Broken", broken);
+        finalize_methods();
+    }
+    std::string_view name() const override { return "native-package"; }
+private:
+    uint32_t sequence_ = 0;
+    static int create_widget(NativeModule* module, lpcvm::DataStack* stack,
+                             lpcvm::ReturnStack*, int count) {
+        auto* package = static_cast<PrototypePackage*>(module);
+        if (count > 1)
+            throw std::runtime_error("Too many widget initializers");
+        int32_t value = 0;
+        if (count) {
+            const auto base = stack->size() - 2;
+            if (!std::holds_alternative<std::monostate>((*stack)[base]) &&
+                stack->string_at(base) != "value")
+                throw std::runtime_error("Unknown widget initializer");
+            if (const auto* n = std::get_if<uint32_t>(&(*stack)[base + 1]))
+                value = static_cast<int32_t>(*n);
+            else
+                throw std::runtime_error("Widget value must be an integer");
+        }
+        auto fabric = package->retain_fabric();
+        auto name = std::string("native-widget#") + std::to_string(++package->sequence_);
+        auto handle = fabric->emplace_object(lpcvm::create_shared<NativeThing>(fabric, name, value));
+        try {
+            stack->pop_n(static_cast<std::size_t>(count) * 2);
+            stack->push(handle);
+        } catch (...) {
+            fabric->destruct_object(handle);
+            throw;
+        }
+        return 1;
+    }
+    static int broken(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; }
+};
+
 class NativeCallTest : public testing::Test {
 protected:
     std::shared_ptr<ManagedRuntime> fabric = std::make_shared<ManagedRuntime>();
@@ -112,6 +182,118 @@ TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {
             return Module::add(19, Module::value());
         }
     )")), 26);
+}
+
+TEST_F(NativeCallTest, NativePackageClonesCallableVmObjects) {
+    auto package = lpcvm::create_shared<PrototypePackage>(fabric);
+    fabric->emplace_object(package);
+    const auto widget = fabric->make_shared_string("Widget");
+    const auto missing = fabric->make_shared_string("missing");
+    EXPECT_EQ(package->query_member(&*widget), lpcvm::Object::Prototype);
+    EXPECT_EQ(package->query_member(&*missing), lpcvm::Object::NotSupported);
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    stack.push(int32_t{123});
+    EXPECT_EQ(package->clone_prototype(&*missing, &stack, &control, 0), -1);
+    EXPECT_EQ(stack.size(), 1u);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 123);
+    EXPECT_TRUE(control.empty());
+
+    EXPECT_EQ(std::get<int32_t>(run(R"(
+        int main() {
+            mount ("native-package" => Package);
+            object first = new(Package::Widget){ 7 };
+            object second;
+            using (Package) second = new(::Widget){ value = 9 };
+            if (first->nothing()) return 0;
+            using (first) { return ->value() + second->value() + first->flag(x = 1)
+                + first->flag(([])); }
+        }
+    )")), 17);
+    EXPECT_THROW(run(R"(
+        int main() { mount ("native-package" => P); return new(P::missing); }
+    )"), std::runtime_error);
+    EXPECT_THROW(run(R"(
+        int main() { mount ("native-package" => P); return new(P::Broken); }
+    )"), std::runtime_error);
+    EXPECT_THROW(run(R"(
+        int main() { mount ("native-package" => P); return new(P::Widget){ wrong = 1 }; }
+    )"), std::runtime_error);
+    EXPECT_THROW(run(R"(
+        int main() { mount ("native-package" => P); object a = new(P::Widget); return a->missing(); }
+    )"), std::runtime_error);
+}
+
+TEST(NativePrototypeTest, PrototypeAndMethodNamesMustBeDistinct) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto factory = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 0; };
+    NativeModule duplicate(fabric);
+    duplicate.add_prototype("same", factory);
+    duplicate.add_prototype("same", factory);
+    EXPECT_THROW(duplicate.finalize_methods(), std::invalid_argument);
+    NativeModule conflict(fabric);
+    SymbolSignature signature{};
+    conflict.add_method("same", signature, factory);
+    conflict.add_prototype("same", factory);
+    EXPECT_THROW(conflict.finalize_methods(), std::invalid_argument);
+}
+
+TEST(NativePrototypeTest, RegisteredCallbacksCannotReportInvalidResults) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto invalid_method = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return -1; };
+    auto invalid_factory = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; };
+    NativeModule module(fabric);
+    SymbolSignature signature{};
+    module.add_method("method", signature, invalid_method);
+    module.add_prototype("prototype", invalid_factory);
+    module.finalize_methods();
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    auto method = fabric->make_shared_string("method");
+    auto prototype = fabric->make_shared_string("prototype");
+    EXPECT_THROW(module.call_method(&*method, &stack, &control, 0), std::runtime_error);
+    EXPECT_THROW(module.clone_prototype(&*prototype, &stack, &control, 0), std::runtime_error);
+}
+
+TEST_F(NativeCallTest, GlobalNativePackageAndNativeVarargMapping) {
+    auto package = lpcvm::create_shared<PrototypePackage>(fabric);
+    fabric->emplace_object(package);
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("native-package" => Package);
+        object make() { return new(Package::Widget){ value = 12 }; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution code(fabric);
+    ASSERT_TRUE(program->lookup_method("make", &code));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(code.execute(control, stack), 1);
+    auto clone = std::get<lpcvm::ObjectHandle>(stack.top()).lock();
+    ASSERT_TRUE(clone);
+    auto method = fabric->make_shared_string("value");
+    stack.pop();
+    ASSERT_EQ((*clone)->call_method(&*method, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 12);
+
+    auto other_fabric = std::make_shared<ManagedRuntime>();
+    lpcvm::Execution cross_fabric(other_fabric);
+    ASSERT_TRUE(program->lookup_method("make", &cross_fabric));
+    lpcvm::DataStack cross_stack;
+    lpcvm::ReturnStack cross_control;
+    ASSERT_EQ(cross_fabric.execute(cross_control, cross_stack), 1);
+    auto cross_clone = std::get<lpcvm::ObjectHandle>(cross_stack.top()).lock();
+    ASSERT_TRUE(cross_clone);
+    EXPECT_EQ((*cross_clone)->retain_fabric(), fabric);
+
+    EXPECT_EQ(std::get<int32_t>(run(R"(
+        int main() {
+            mount ("test" => Module);
+            return Module::options((["a": 1, "b": 2]));
+        }
+    )")), 1);
 }
 
 TEST_F(NativeCallTest, InheritanceAndMountUsingContextsNestAndUnwind) {
@@ -400,7 +582,7 @@ TEST_F(NativeCallTest, ImportedMethodsRetainSourceAndRelayAcrossFabricsAndImport
     class DirectCallModule : public TestModule {
     public:
         using TestModule::TestModule;
-        int call_method(void*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) override {
+        int call_method(void*, lpcvm::DataStack*, lpcvm::ReturnStack*, int, bool) override {
             throw std::logic_error("Imported calls must use the resolved native function pointer");
         }
     };
