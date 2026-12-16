@@ -162,12 +162,25 @@ before calling `finalize_methods()`; all names share one namespace. Imports reje
 duplicate names immediately and suggest using an aliased mount instead. Other
 duplicates are rejected at finalization.
 
+`add_prototype()` registers a native factory before finalization. Prototype and
+method names share a namespace; prototypes are not included in method imports.
+`query_member()` reports `Prototype` for registered factories, and
+`clone_prototype()` dispatches using an identity interned in the receiver's
+fabric. Its stack input is a sequence of initializer key/value pairs; a void key
+denotes a positional value. A successful factory consumes the pairs, pushes one
+live handle registered in the package's fabric, and returns 1. An unknown
+prototype returns -1 without changing either stack. Factories validate their
+initializer names and counts, preserve borrowed values they retain, and clean
+up partial registrations on exceptions.
+
 Imports copy the resolved native function pointer and retain the module that
 originally registered it, including when importing an imported method.
 `call_method()` performs one lookup, then invokes that pointer with the original
 module argument and adjusts arguments using its fabric. Method names are interned
 in the importing fabric, so imports also work across fabrics. The original
-module's fabric must remain alive.
+module's fabric must remain alive. An unavailable method returns -1 before
+argument adjustment; a registered callback must return a nonnegative result
+count or throw.
 Self-imports are rejected. Requiring sources to be finalized before importing,
 and disallowing imports into finalized modules, also prevents indirect cycles.
 

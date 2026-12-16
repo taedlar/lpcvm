@@ -150,6 +150,9 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
     // Host loading service. Module calls guard this with apply_object_load.
     virtual lpcvm::ObjectHandle load_object(const lpcvm::PathType& path) { return {}; }
 
+    // Clone an LPC blueprint, registering a distinct object with fresh state.
+    virtual lpcvm::ObjectHandle clone_object(lpcvm::ObjectHandle blueprint);
+
     // Select a blueprint generation before compilation binds inherited calls.
     // Override for loading, policy rejection, or substitution. The default uses
     // the program of an already registered LPC object.
@@ -176,4 +179,5 @@ private:
     std::unordered_map<std::string_view, LpcStringRef> strings_; // owned strings keyed by their string_view
     LpcBufferPool* buffer_pool_ = nullptr; // created on first use, closed on destruction
     LpcContainer* gc_head_ = nullptr; // head of the garbage collection list for containers
+    uint64_t clone_counter_ = 0;
 };

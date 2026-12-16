@@ -257,7 +257,8 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                     ++num_functions;
             } else if (entry->signature.b.data_type != T_RESOURCE &&
                        entry->signature.b.data_type != T_INHERITANCE && !entry->signature.b.is_const) {
-                ++num_global_vars;
+                num_global_vars = std::max(num_global_vars,
+                    static_cast<std::size_t>(std::get<uint32_t>(*entry->value)) + 1);
             }
         }
         prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get());

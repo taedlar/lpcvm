@@ -33,8 +33,10 @@ namespace lpcvm {
 
     // Find first; only missing objects invoke master->object_load(name, source_file,
     // requester). A nonzero integer permits loading; missing/invalid hooks deny.
-    // Without a master loading is allowed. Exceptions propagate.
+    // Without a master loading is allowed. Exceptions propagate. load_path, if
+    // supplied, selects the source passed to load_object without changing the
+    // object identity seen by lookup and policy.
     int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view name,
-        std::string_view source_file, ObjectRef requester);
+        std::string_view source_file, ObjectRef requester, const PathType* load_path = nullptr);
 
 } // namespace lpcvm

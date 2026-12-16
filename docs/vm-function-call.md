@@ -5,7 +5,7 @@ In LPCVM, the following function calling scenarios are provided:
 Scenario | Caller | Callee | Description
 --- | --- | --- | ---
 `F_CALL` | Bytecode | Bytecode | LPC code with static binding (local functions and inherited functions)
-`F_CALL_OTHER` | Bytecode | Bytecode | LPC code with runtime binding
+`F_CALL_OTHER` | Bytecode | Native or Bytecode | LPC code with runtime binding
 `F_CALL_MODULE` | Bytecode | Native or Bytecode | Mounted modules
 `lpcvm::Execution` | Native Code | Bytecode | lpcshell, MUD driver
 
@@ -32,22 +32,26 @@ a mount alias. Ordinary calls retain their normal lookup. Inheritance contexts d
 1. Push object reference
 2. Push function name as shared string
 3. Push arguments
-4. `F_CALL_OTHER`: resolve remote function binding by name, push control frame, jump to begin of function bytecode
+4. `F_CALL_OTHER`: dispatch the named method on the target object
 
 `target->method(args)` evaluates the target once, then the arguments in source
-order. The target must be a live LPC object reference with a program and fabric;
+order. The target must be a live object reference with a fabric;
 weak handles (including `self`) are locked for the duration of the call. The
 method name is emitted as a shared string. The operand counts the object,
 method name, and actual argument slots. `CALL_KEYWORDS` marks a trailing keyword
 mapping, with argument normalization following `F_CALL` conventions.
 
-The callee runs with its own program, state, and fabric. Call frames retain the
+LPC callees use the bytecode fast path with their own program, state, and fabric.
+Other objects receive `call_method`, with the name interned in the receiver's
+fabric. The method consumes its arguments and returns zero or one values;
+the executor checks the data and return stacks. A missing method is an error.
+Call frames retain the
 caller and restore its context, including local mounts and lexical `using`
 contexts, on return. Both call operands and the callee's arguments and locals
 are removed, leaving one expression result; a void return becomes a void value.
 Invalid targets, missing methods, and malformed operands raise execution errors.
 Exceptions preserve the callee's source location and object. As with `F_CALL`,
-return frames remain available for inspection after an exception; callers must
+LPC return frames remain available for inspection after an exception; callers must
 pop them or destroy the return stack to release their retained references.
 
 ## `F_CALL_MODULE`
@@ -86,7 +90,9 @@ module's fabric to match the native method table's pointer identities.
 
 The native module normalizes arguments using its method signature. Keyword
 arguments are packed into a trailing mapping, following `NativeModule`'s existing
-vararg convention. Native callbacks consume their arguments and return the number
+vararg convention. `call_method` receives an explicit `has_keywords` flag, so
+a positional mapping is not mistaken for keyword arguments. Host callers must
+set the flag when their final argument is a keyword mapping. Native callbacks consume their arguments and return the number
 of results. LPC native calls accept zero or one result; zero becomes a void
 expression value. The executor removes the descriptor and method operands and checks the returned
 stack size and return-stack depth. Missing modules or methods, unbound descriptors,

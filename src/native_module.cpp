@@ -28,7 +28,8 @@ static SValue container_value(const lpcvm::DataStack& stack, std::size_t slot,
 }
 
 static int adjust_call_arguments(const SymbolSignature& signature, lpcvm::DataStack& stack, std::size_t fp,
-                                 int num_args, const std::shared_ptr<ManagedRuntime>& fabric) {
+                                 int num_args, bool has_keywords,
+                                 const std::shared_ptr<ManagedRuntime>& fabric) {
     if (num_args < 0)
         throw std::runtime_error("Invalid argument count");
 
@@ -41,7 +42,6 @@ static int adjust_call_arguments(const SymbolSignature& signature, lpcvm::DataSt
         if (formal == 0)
             throw std::runtime_error("Vararg entry requires a final formal parameter");
         const std::size_t fixed = formal - 1;
-        const bool has_keywords = actual > 0 && std::holds_alternative<LpcMappingRef>(stack.top());
         const std::size_t positional = actual - (has_keywords ? 1 : 0);
         if (positional > UINT32_MAX)
             throw std::length_error("Too many positional arguments");
@@ -82,6 +82,17 @@ static int adjust_call_arguments(const SymbolSignature& signature, lpcvm::DataSt
 }
 
 } // namespace
+
+void NativeModule::add_prototype(std::string_view name, NativePrototype prototype) {
+    if (!prototype)
+        throw std::invalid_argument("Native prototype must not be null");
+    if (finalized_)
+        throw std::logic_error("NativeModule method table already finalized");
+    auto fabric = retain_fabric();
+    if (!fabric)
+        throw std::runtime_error("NativeModule requires a live fabric to intern prototype names");
+    prototypes_.push_back({fabric->make_shared_string(name), prototype});
+}
 
 void NativeModule::add_method(std::string_view name, SymbolSignature signature, NativeMethod method) {
     if (!method)
@@ -157,16 +168,51 @@ void NativeModule::finalize_methods() {
     if (duplicates != methods_.end())
         throw std::invalid_argument("NativeModule methods must have unique names");
 
+    std::sort(prototypes_.begin(), prototypes_.end(), [](const auto& lhs, const auto& rhs) {
+        return std::less<const LpcString*>{}(std::addressof(*lhs.name), std::addressof(*rhs.name));
+    });
+    for (std::size_t i = 0; i < prototypes_.size(); ++i) {
+        const auto* name = std::addressof(*prototypes_[i].name);
+        if (i && prototypes_[i - 1].name == prototypes_[i].name)
+            throw std::invalid_argument("NativeModule prototypes must have unique names");
+        const auto method = std::lower_bound(methods_.begin(), methods_.end(), name,
+            [](const MethodEntry& entry, const LpcString* key) {
+                return std::less<const LpcString*>{}(entry.identity(), key);
+            });
+        if (method != methods_.end() && method->identity() == name)
+            throw std::invalid_argument("NativeModule method and prototype names must be distinct");
+    }
     finalized_ = true;
 }
 
+NativeModule::MemberType NativeModule::query_member(void* member_identity) const {
+    if (!finalized_ || !member_identity)
+        return NotSupported;
+    const auto* identity = static_cast<const LpcString*>(member_identity);
+    const auto method = std::lower_bound(methods_.begin(), methods_.end(), identity,
+        [](const MethodEntry& entry, const LpcString* key) {
+            return std::less<const LpcString*>{}(entry.identity(), key);
+        });
+    if (method != methods_.end() && method->identity() == identity)
+        return Method;
+    const auto prototype = std::lower_bound(prototypes_.begin(), prototypes_.end(), identity,
+        [](const PrototypeEntry& entry, const LpcString* key) {
+            return std::less<const LpcString*>{}(std::addressof(*entry.name), key);
+        });
+    return prototype != prototypes_.end() && std::addressof(*prototype->name) == identity
+        ? Prototype : NotSupported;
+}
+
 int NativeModule::call_method(void* func_identity, lpcvm::DataStack* data_stack,
-                              lpcvm::ReturnStack* return_stack, int num_args) {
+                              lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords) {
     if (!finalized_ || !func_identity)
         return -1;
     if (!data_stack || !return_stack || num_args < 0 ||
         static_cast<std::size_t>(num_args) > data_stack->size())
         return -1;
+    if (has_keywords && (num_args == 0 || !std::holds_alternative<LpcMappingRef>(data_stack->top()) ||
+                         !std::get<LpcMappingRef>(data_stack->top())))
+        throw std::runtime_error("Expected a keyword argument mapping");
 
     const auto* identity = static_cast<const LpcString*>(func_identity);
     const auto it = std::lower_bound(
@@ -181,7 +227,39 @@ int NativeModule::call_method(void* func_identity, lpcvm::DataStack* data_stack,
     const auto fabric = receiver->retain_fabric();
     if (it->source && !fabric)
         throw std::runtime_error("NativeModule import requires a live source fabric");
-    const int adjusted = adjust_call_arguments(it->signature, *data_stack, fp, num_args, fabric);
-    return it->method(receiver, data_stack, return_stack, adjusted);
+    const int adjusted = adjust_call_arguments(it->signature, *data_stack, fp, num_args, has_keywords, fabric);
+    const int result = it->method(receiver, data_stack, return_stack, adjusted);
+    if (result < 0)
+        throw std::runtime_error("Native method returned an invalid result count");
+    return result;
+}
+
+int NativeModule::clone_prototype(void* member_identity, lpcvm::DataStack* data_stack,
+                                  lpcvm::ReturnStack* return_stack, int num_initializers) {
+    if (!finalized_ || !member_identity || !data_stack || !return_stack || num_initializers < 0 ||
+        static_cast<std::size_t>(num_initializers) > data_stack->size() / 2)
+        return -1;
+    const auto* identity = static_cast<const LpcString*>(member_identity);
+    const auto it = std::lower_bound(prototypes_.begin(), prototypes_.end(), identity,
+        [](const PrototypeEntry& entry, const LpcString* key) {
+            return std::less<const LpcString*>{}(std::addressof(*entry.name), key);
+        });
+    if (it == prototypes_.end() || std::addressof(*it->name) != identity)
+        return -1;
+    const auto size = data_stack->size();
+    const auto frames = return_stack->size();
+    const int result = it->factory(this, data_stack, return_stack, num_initializers);
+    if (result == -1 && data_stack->size() == size && return_stack->size() == frames)
+        return -1;
+    if (result != 1 || data_stack->size() != size - 2 * static_cast<std::size_t>(num_initializers) + 1 ||
+        return_stack->size() != frames)
+        throw std::runtime_error("Invalid prototype factory stack result");
+    const auto* handle = std::get_if<lpcvm::ObjectHandle>(&data_stack->top());
+    const auto object = handle ? handle->lock() : std::nullopt;
+    const auto fabric = retain_fabric();
+    if (!object || !fabric || (*object)->retain_fabric() != fabric || (*object)->name().empty() ||
+        !(fabric->find_object((*object)->name()) == *handle))
+        throw std::runtime_error("Prototype factory must return a registered object handle");
+    return 1;
 }
 

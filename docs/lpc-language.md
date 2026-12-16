@@ -151,8 +151,8 @@ The current compiler requires global `mount` paths to be compile-time strings:
 string literals (including adjacent literals and macro-expanded literals) or
 `+` concatenations of those strings. The parser folds these concatenations into
 string literal AST nodes.
-Aliased global mounts currently resolve registered native modules during code
-generation and retain them in the class; missing or non-native modules are errors.
+Aliased global mounts retain registered native modules or a resolved resource
+name during code generation.
 Unaliased global mounts also resolve registered native modules. Calls such as
 `::method()` search their exported methods during code generation and import only
 the referenced methods into a class-owned `NativeModule` in mount slot 0. Repeated
@@ -163,8 +163,9 @@ relative to function definitions does not affect this search. Unreferenced expor
 are not imported and do not cause duplicate-name errors.
 Function-local aliased mounts may use dynamic path expressions. Their current
 binding stores the resource name, and direct `Alias::method()` calls look up
-the native module when called. `using(Alias)` resolves the alias on entry,
-requires a `NativeModule`, and holds a strong reference until the context exits.
+the native module when called. `using(Alias)` resolves module aliases on entry and holds a strong reference
+until the context exits. An unresolved path ending in `/` instead selects a
+package name.
 Unprefixed `::method()` calls in that context dispatch only through the held
 module; they do not fall back to the root EFUN namespace. Local unaliased mounts
 are not supported. Object contexts use `using (object_expression) { ->method(args); }`. The expression
@@ -200,9 +201,22 @@ organize the mudlib with better control.
 A "module" is a LPC source file that can be loaded to serve specific purpose. LPC code
 cal call methods in a module (blueprint instance), or clone the module to create new objects.
 
-A "package" is a filesystem directory with a `init.lpc` file. LPC code can also mount a
-package using a path end with `/`, and clone new objects in the package. Package itself
-cannot be cloned.
+A filesystem package is mounted with a directory path ending in `/`.
+`new(Package::player)` loads `player.lpc` in that directory through the fabric,
+then returns a handle to a fresh clone of the blueprint. A local mount can also
+be selected with `using (Package) { new(::player); }`. The package itself is not
+cloned. A mounted, registered native module can also expose named prototypes;
+`new(Package::Widget)` invokes its prototype factory.
+
+An optional initializer list follows `new`, for example
+`new(Package::player){ 7, name = "Ada" }`. For filesystem packages, positional
+values initialize the blueprint's own non-constant globals in declaration order; keywords select those
+globals by name. Inherited globals are not included. Unspecified globals remain
+empty. Unknown, duplicate, or surplus initializers are errors. Values are
+evaluated before cloning, and strings are retained independently of local
+buffers. Mount-name resolution and blueprint loading follow the usual fabric
+policy; an already loaded blueprint is reused. Native factories define their own
+initializer names and validation, and register clones in the package's fabric.
 
 LPC modules and packages can be represented with resource descriptors in LPCVM.
 

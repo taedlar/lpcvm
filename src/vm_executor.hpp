@@ -385,7 +385,8 @@ struct Execution {
 
     Execution& as_with(ObjectState* self, std::size_t vbp = 0, std::size_t mbp = 0);
 
-    int execute(ReturnStack& control, DataStack& stack, std::size_t num_args = 0);
+    int execute(ReturnStack& control, DataStack& stack, std::size_t num_args = 0,
+                bool has_keywords = false);
 
     const uint8_t* start_ = nullptr;
     const uint8_t* end_ = nullptr;

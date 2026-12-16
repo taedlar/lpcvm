@@ -9,6 +9,7 @@
 #include "vm_exception.hpp"
 #include "vm_executor.hpp"
 #include "vm_opcodes.hpp"
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <variant>
@@ -104,7 +105,8 @@ lpcvm::Execution& lpcvm::Execution::as_with(ObjectState* self, std::size_t vbp, 
  * @return The number of return values on the stack. Arguments are popped before returning
  * as like __stdcall convention. (The calee may reuse the stack space for locals)
  */
-int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size_t num_args) {
+int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size_t num_args,
+                               bool has_keywords) {
     // Keep the opcode address separate from pc, which advances over operands and jumps.
     const uint8_t* instruction_pc = start_;
     try {
@@ -170,16 +172,19 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
 
         if (stack.size() < num_args)
             throw std::runtime_error("Not enough arguments on the stack");
+        if (has_keywords && (num_args == 0 || !std::holds_alternative<LpcMappingRef>(stack.top()) ||
+                             !std::get<LpcMappingRef>(stack.top())))
+            throw std::runtime_error("Expected a keyword argument mapping");
         std::size_t fp = stack.size() - num_args; // frame pointer, points to the base of the current function's stack frame (first argument)
         const uint8_t *pc = start_; // program counter, points to the current instruction in the bytecode
         uint32_t extended_arg = 0; // holds the extended argument for the next opcode (CPython style)
         uint32_t oparg; // holds the extendable argument for the current opcode
         bool entry_ready = true;
-        bool entry_keywords = false;
+        bool entry_keywords = has_keywords;
         SValue result;
         std::string string_accumulator;
         std::vector<LpcStringRef> mounts; // bound module names; acquired only at a resource call
-        std::vector<lpcvm::ObjectRef> using_contexts;
+        std::vector<std::variant<lpcvm::ObjectRef, LpcStringRef>> using_contexts;
         std::size_t using_base = 0;
         if (mnt0_ > mounts.max_size() || num_mounts_ > mounts.max_size() - mnt0_)
             throw std::length_error("Mount stack size out of range");
@@ -604,6 +609,7 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
 
             {
                 lpcvm::ObjectRef resource;
+                LpcStringRef package;
                 if (const auto* object = std::get_if<lpcvm::ObjectRef>(&stack.top())) {
                     resource = *object;
                 } else if (const auto* handle = std::get_if<lpcvm::ObjectHandle>(&stack.top()); handle && oparg == 1) {
@@ -612,22 +618,27 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                     if (!fabric_)
                         throw std::runtime_error("Using a mounted resource requires a fabric");
                     const auto name = stack.top_string();
-                    if (apply_object_load(*fabric_, resource, name,
+                    if (!name.empty() && name.back() == '/' && !fabric_->find_object(name)) {
+                        package = fabric_->make_shared_string(name);
+                    } else if (apply_object_load(*fabric_, resource, name,
                             prog_ ? prog_->source_file() : std::string_view{}, obj_ref_) == LPCVM_APPLY_DENIED)
                         throw std::runtime_error("Object loading denied");
-                    if (!resource)
+                    if (!package && !resource)
                         throw std::runtime_error("Module not found: " + std::string(name));
                 } else {
                     throw std::runtime_error("Using requires an object or mounted resource");
                 }
 
-                if (!resource)
-                    throw std::runtime_error("Using resource is null");
-                if (oparg == 1 && !dynamic_cast<LpcObject*>(&*resource))
-                    throw std::runtime_error("Using object context requires an LPC object");
-                if (!dynamic_cast<NativeModule*>(&*resource) && !dynamic_cast<LpcObject*>(&*resource))
-                    throw std::runtime_error("Using resource is not a module");
-                using_contexts.push_back(std::move(resource));
+                if (package) {
+                    using_contexts.emplace_back(std::move(package));
+                } else {
+                    if (!resource)
+                        throw std::runtime_error("Using resource is null");
+                    if (oparg == 0 && !dynamic_cast<NativeModule*>(&*resource) &&
+                        !dynamic_cast<LpcObject*>(&*resource))
+                        throw std::runtime_error("Using resource is not a module");
+                    using_contexts.emplace_back(std::move(resource));
+                }
                 stack.pop();
             }
             VM_DISPATCH();
@@ -653,7 +664,135 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                 throw std::runtime_error("Invalid using operand");
             if (using_contexts.size() <= using_base)
                 throw std::runtime_error("No active using context");
-            stack.push(using_contexts.back());
+            std::visit([&stack](const auto& context) { stack.push(context); }, using_contexts.back());
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_CLONE_PACKAGE) {
+            if (string_active)
+                throw std::runtime_error("Cannot clone with an active string accumulator");
+            if (pc >= end_)
+                throw std::runtime_error("Missing object initializer count");
+            oparg = (extended_arg << 8) | *pc++;
+            if (fp > stack.size() || stack.size() - fp < 2 ||
+                oparg > (stack.size() - fp - 2) / 2)
+                throw std::runtime_error("Invalid object initializer count");
+            if (!fabric_)
+                throw std::runtime_error("Cloning a package member requires a fabric");
+            {
+                const auto base = stack.size() - 2 - static_cast<std::size_t>(oparg) * 2;
+                if (!is_string(stack[base + 1]))
+                    throw std::runtime_error("New requires a package member name");
+                const std::string member(stack.string_at(base + 1));
+                if (member.empty() || member == "." || member == ".." ||
+                    member.find_first_of("/\\") != std::string::npos ||
+                    member.find('\0') != std::string::npos)
+                    throw std::runtime_error("Invalid package member name");
+                ObjectRef native_package;
+                if (const auto* object = std::get_if<ObjectRef>(&stack[base]))
+                    native_package = *object;
+                else if (is_string(stack[base]))
+                    native_package = fabric_->find_object(stack.string_at(base)).lock();
+                else
+                    throw std::runtime_error("New requires a package name or object");
+                if (native_package) {
+                    if (oparg > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+                        throw std::length_error("Too many object initializers");
+                    bool saw_keyword = false;
+                    std::set<std::string> keywords;
+                    for (std::size_t i = 0; i < oparg; ++i) {
+                        const auto slot = base + 2 + i * 2;
+                        if (std::holds_alternative<std::monostate>(stack[slot])) {
+                            if (saw_keyword)
+                                throw std::runtime_error("Positional initializer after keyword initializer");
+                        } else {
+                            if (!is_string(stack[slot]))
+                                throw std::runtime_error("Object initializer name must be a string");
+                            saw_keyword = true;
+                            if (!keywords.emplace(stack.string_at(slot)).second)
+                                throw std::runtime_error("Duplicate object initializer");
+                        }
+                    }
+                    const auto package_fabric = native_package->retain_fabric();
+                    if (!package_fabric)
+                        throw std::runtime_error("Package requires a live fabric");
+                    const auto identity = package_fabric->make_shared_string(member);
+                    const auto frames = control.size();
+                    const int count = native_package->clone_prototype(
+                        &*identity, &stack, &control, static_cast<int>(oparg));
+                    if (count == -1)
+                        throw std::runtime_error("Package prototype not found: " + member);
+                    if (count != 1 || stack.size() != base + 3 || control.size() != frames)
+                        throw std::runtime_error("Invalid prototype factory stack result");
+                    const auto* handle = std::get_if<ObjectHandle>(&stack.top());
+                    const auto clone = handle ? handle->lock() : std::nullopt;
+                    if (!clone || (*clone)->retain_fabric() != package_fabric || (*clone)->name().empty() ||
+                        !(package_fabric->find_object((*clone)->name()) == *handle))
+                        throw std::runtime_error("Prototype factory must return a registered object handle");
+                    stack.pop_i(base, 2);
+                } else {
+                    if (!is_string(stack[base]))
+                        throw std::runtime_error("New requires a filesystem package name");
+                    const std::string package(stack.string_at(base));
+                    if (package.empty() || package.back() != '/' || package.find('\0') != std::string::npos)
+                        throw std::runtime_error("New requires a filesystem package path ending in '/'");
+                    const auto source = fabric_->file_search(member + ".lpc", {PathType(package)});
+                    if (!source)
+                        throw std::runtime_error("Package member not found: " + package + member);
+                    auto key = *source;
+                    key.replace_extension();
+                    ObjectRef blueprint;
+                    const auto result = apply_object_load(*fabric_, blueprint, key.generic_string(),
+                        prog_ ? prog_->source_file() : std::string_view{}, obj_ref_, &*source);
+                    if (result == LPCVM_APPLY_DENIED)
+                        throw std::runtime_error("Object loading denied");
+                    auto* source_object = blueprint ? dynamic_cast<LpcObject*>(&*blueprint) : nullptr;
+                    if (!source_object || !source_object->program())
+                        throw std::runtime_error("Package member is not an LPC blueprint: " + key.generic_string());
+
+                    const auto& names = source_object->program()->variable_names();
+                    std::vector<bool> assigned(names.size(), false);
+                    std::vector<std::pair<std::size_t, SValue>> initializers;
+                    initializers.reserve(oparg);
+                    std::size_t positional = 0;
+                    bool saw_keyword = false;
+                    for (std::size_t i = 0; i < oparg; ++i) {
+                        const auto key_slot = base + 2 + i * 2;
+                        std::size_t index;
+                        if (std::holds_alternative<std::monostate>(stack[key_slot])) {
+                            if (saw_keyword)
+                                throw std::runtime_error("Positional initializer after keyword initializer");
+                            while (positional < names.size() && names[positional].empty())
+                                ++positional;
+                            if (positional == names.size())
+                                throw std::runtime_error("Too many positional object initializers");
+                            index = positional++;
+                        } else {
+                            saw_keyword = true;
+                            if (!is_string(stack[key_slot]))
+                                throw std::runtime_error("Object initializer name must be a string");
+                            const auto name = stack.string_at(key_slot);
+                            const auto found = std::find(names.begin(), names.end(), name);
+                            if (found == names.end() || name.empty())
+                                throw std::runtime_error("Unknown object initializer: " + std::string(name));
+                            index = static_cast<std::size_t>(found - names.begin());
+                        }
+                        if (assigned[index])
+                            throw std::runtime_error("Duplicate object initializer: " + names[index]);
+                        assigned[index] = true;
+                        initializers.emplace_back(index, container_value(stack, key_slot + 1, fabric_));
+                    }
+                    const auto clone = fabric_->clone_object(ObjectHandle(blueprint));
+                    const auto cloned = clone.lock();
+                    auto* object = cloned ? dynamic_cast<LpcObject*>(&**cloned) : nullptr;
+                    if (!object || !object->state() || object->program() != source_object->program())
+                        throw std::runtime_error("Fabric failed to clone package blueprint");
+                    for (auto& [index, value] : initializers)
+                        (*object->state())[index] = std::move(value);
+                    stack.pop_n(2 + static_cast<std::size_t>(oparg) * 2);
+                    stack.push(clone);
+                }
+            }
             VM_DISPATCH();
         }
 
@@ -728,10 +867,11 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                         throw std::runtime_error("Module requires a live fabric");
                     const auto method = module_fabric->make_shared_string(stack.string_at(base + 1));
                     const auto frames = control.size();
-                    const int count = module->call_method(&*method, &stack, &control, static_cast<int>(oparg - 2));
-                    if (count < 0)
+                    const int count = module->call_method(&*method, &stack, &control,
+                                                          static_cast<int>(oparg - 2), entry_keywords);
+                    if (count == -1)
                         throw std::runtime_error("Module method not found: " + std::string(method->view()));
-                    if (count > 1 || stack.size() != base + 2 + static_cast<std::size_t>(count) || control.size() != frames)
+                    if (count < 0 || count > 1 || stack.size() != base + 2 + static_cast<std::size_t>(count) || control.size() != frames)
                         throw std::runtime_error("Invalid module method stack result");
                     stack.pop_i(base, 2); // remove descriptor and method, preserving the result
                     if (count == 0)
@@ -751,8 +891,10 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             entry_keywords = (oparg & oparg::CALL_KEYWORDS) != 0;
             oparg &= ~oparg::CALL_KEYWORDS;
             if (oparg < 2 || fp > stack.size() || oparg > stack.size() - fp ||
-                (entry_keywords && oparg < 3))
+                (entry_keywords && oparg < 3) ||
+                oparg - 2 > static_cast<uint32_t>(std::numeric_limits<int>::max()))
                 throw std::runtime_error("Invalid remote call argument count");
+            entry_ready = false;
             {
                 if (entry_keywords) {
                     const auto* mapping = std::get_if<LpcMappingRef>(&stack.top());
@@ -766,38 +908,58 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                 else if (const auto* handle = std::get_if<ObjectHandle>(&stack[base]))
                     object = handle->lock();
                 if (!object)
-                    throw std::runtime_error("Remote call requires an LPC object");
+                    throw std::runtime_error("Remote call requires a live object");
                 auto* target = dynamic_cast<LpcObject*>(&*object);
-                if (!target || !target->program())
-                    throw std::runtime_error("Remote call requires an LPC program");
                 const auto* name = std::get_if<LpcStringRef>(&stack[base + 1]);
                 if (!name || !*name)
                     throw std::runtime_error("Remote call requires a shared method name");
-                Execution callee(target->retain_fabric());
-                if (!callee.fabric_)
-                    throw std::runtime_error("Remote call requires a live fabric");
-                if (!target->program()->lookup_method((*name)->view(), &callee))
-                    throw std::runtime_error("Remote method not found: " + std::string((*name)->view()));
-                callee.obj_ref_ = std::move(object);
-                callee.self_ = target->state();
-                const auto mount_base = mounts.size();
-                if (callee.num_mounts_ > mounts.max_size() - mount_base)
-                    throw std::length_error("Mount stack size out of range");
-                mounts.resize(mount_base + callee.num_mounts_);
-                control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
-                             prog_, self_, fabric_, 2);
-                using_base = using_contexts.size();
-                mnt0_ = mount_base;
-                fp = base + 2;
-                pc = start_ = callee.start_;
-                end_ = callee.end_;
-                prog_ = callee.prog_;
-                self_ = callee.self_;
-                var0_ = callee.var0_;
-                fabric_ = std::move(callee.fabric_);
-                obj_ref_ = std::move(callee.obj_ref_);
+                if (!target) {
+                    const auto receiver_fabric = object->retain_fabric();
+                    if (!receiver_fabric)
+                        throw std::runtime_error("Remote call requires a live fabric");
+                    const auto method = receiver_fabric->make_shared_string((*name)->view());
+                    const auto frames = control.size();
+                    const auto count = object->call_method(&*method, &stack, &control,
+                        static_cast<int>(oparg - 2), entry_keywords);
+                    if (count == -1)
+                        throw std::runtime_error("Remote method not found: " + std::string(method->view()));
+                    if (count < 0 || count > 1 || stack.size() != base + 2 + static_cast<std::size_t>(count) ||
+                        control.size() != frames)
+                        throw std::runtime_error("Invalid remote method stack result");
+                    stack.pop_i(base, 2);
+                    if (count == 0)
+                        stack.push_n(1);
+                } else {
+                    if (!target->program())
+                        throw std::runtime_error("Remote call requires an LPC program");
+                    Execution callee(target->retain_fabric());
+                    if (!callee.fabric_)
+                        throw std::runtime_error("Remote call requires a live fabric");
+                    if (!target->program()->lookup_method((*name)->view(), &callee))
+                        throw std::runtime_error("Remote method not found: " + std::string((*name)->view()));
+                    callee.obj_ref_ = std::move(object);
+                    callee.self_ = target->state();
+                    const auto mount_base = mounts.size();
+                    if (callee.num_mounts_ > mounts.max_size() - mount_base)
+                        throw std::length_error("Mount stack size out of range");
+                    mounts.resize(mount_base + callee.num_mounts_);
+                    control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
+                                 prog_, self_, fabric_, 2);
+                    using_base = using_contexts.size();
+                    mnt0_ = mount_base;
+                    fp = base + 2;
+                    pc = start_ = callee.start_;
+                    end_ = callee.end_;
+                    prog_ = callee.prog_;
+                    self_ = callee.self_;
+                    var0_ = callee.var0_;
+                    fabric_ = std::move(callee.fabric_);
+                    obj_ref_ = std::move(callee.obj_ref_);
+                    entry_ready = true;
+                }
             }
-            VM_DISPATCH_ENTRY();
+            if (entry_ready) { VM_DISPATCH_ENTRY(); }
+            VM_DISPATCH();
         }
 
         VM_HANDLER(F_CALL) {
