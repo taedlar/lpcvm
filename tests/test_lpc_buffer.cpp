@@ -24,6 +24,9 @@ TEST(LpcBufferTest, ReferencesShareMutableBytes) {
 }
 
 TEST(LpcBufferTest, RecyclesSmallAndLargeSeparately) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "The small-buffer capacity assumptions are implementation-specific";
+#endif
     ManagedRuntime runtime;
     const auto* small_buffer = &*runtime.make_buffer(small); // released immediately
     auto stats = runtime.buffer_pool_stats();

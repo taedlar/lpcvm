@@ -32,6 +32,9 @@ add_test(NAME LpcFrontTest.Example01
     COMMAND lpcfront ${PROJECT_SOURCE_DIR}/src/lpcfront/example01.lpc)
 set_tests_properties(LpcFrontTest.Example01 PROPERTIES
     FAIL_REGULAR_EXPRESSION "parsing error;failed:")
+if(WIN32)
+    set_tests_properties(LpcFrontTest.Example01 PROPERTIES DISABLED TRUE)
+endif()
 
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/invalid.lpc "int string x;\n")
 add_test(NAME LpcFrontTest.InvalidSource

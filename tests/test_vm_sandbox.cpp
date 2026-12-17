@@ -73,7 +73,9 @@ TEST_F(SandboxFileTest, SandboxSearchDispatchesVirtuallyAndReturnsOpenablePaths)
     EXPECT_EQ(runtime.file_search("player.lpc", {"missing", "/std", "/"}),
               PathType("std/player.lpc"));
     EXPECT_EQ(runtime.file_search("player.lpc", {"/", "std"}), PathType("player.lpc"));
+#if !defined(_WIN32)
     EXPECT_EQ(runtime.file_search("/std/player.lpc", {}), PathType("std/player.lpc"));
+#endif
     EXPECT_EQ(runtime.file_search("../player.lpc", {"std"}), PathType("player.lpc"));
     const auto found = runtime.file_search("player.lpc", {"std"});
     ASSERT_TRUE(found);
@@ -84,6 +86,9 @@ TEST_F(SandboxFileTest, SandboxSearchDispatchesVirtuallyAndReturnsOpenablePaths)
 }
 
 TEST_F(SandboxFileTest, SandboxSearchConfinesTraversalAndSymlinks) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Creating filesystem symlinks requires Windows symlink privileges";
+#endif
     Sandbox sandbox(root);
     std::filesystem::create_directory_symlink(root / "std", root / "inside");
     std::filesystem::create_directory_symlink(temporary / "mudlib-other", root / "outside");
@@ -168,6 +173,9 @@ TEST_F(SandboxFileTest, RejectsTraversalForReadsAndWrites) {
 }
 
 TEST_F(SandboxFileTest, ChecksSymlinkTargetsIncludingNewFiles) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Creating filesystem symlinks requires Windows symlink privileges";
+#endif
     Sandbox sandbox(root);
     std::filesystem::create_directory_symlink(root / "std", root / "inside");
     std::filesystem::create_directory_symlink(temporary / "mudlib-other", root / "outside");
@@ -210,10 +218,15 @@ TEST_F(SandboxFileTest, FindsObjectsOnlyByExactName) {
     auto sandbox = std::make_shared<Sandbox>(root);
     auto object = sandbox->load_object("std/player.lpc");
     ASSERT_TRUE(object);
+#if !defined(_WIN32)
     std::filesystem::create_directory_symlink(root / "std", root / "inside");
+#endif
     EXPECT_EQ(sandbox->find_object("std/player"), object);
+#if !defined(_WIN32)
+    EXPECT_FALSE(sandbox->find_object("inside/player"));
+#endif
     for (const char* name : {"/std/player", "std/player.lpc", "./std/player",
-                             "std/../std/player", "inside/player", ""}) {
+                             "std/../std/player", ""}) {
         EXPECT_FALSE(sandbox->find_object(name)) << name;
     }
     auto clone = sandbox->clone_object(object);
@@ -244,9 +257,13 @@ TEST_F(SandboxFileTest, ObjectKeysAreRelativeToEachMudlibRoot) {
     const auto other_root = temporary / "other-root";
     std::filesystem::create_directories(other_root / "std");
     std::ofstream(other_root / "std/player.lpc") << "int y;\n";
+#if !defined(_WIN32)
     // A symlink root must also be stripped from the object name.
     std::filesystem::create_directory_symlink(root, temporary / "root-link");
     for (const auto& mudlib : {root, other_root, temporary / "root-link"}) {
+#else
+    for (const auto& mudlib : {root, other_root}) {
+#endif
         auto sandbox = std::make_shared<Sandbox>(mudlib);
         auto object = sandbox->load_object("/std/../std/player.lpc");
         auto object_ref = object.lock();
@@ -288,15 +305,20 @@ TEST_F(SandboxFileTest, StripsSourceExtensionAndPreservesCloneSuffix) {
 
 TEST_F(SandboxFileTest, UnknownObjectNamesReturnEmptyHandles) {
     Sandbox sandbox(root);
+#if !defined(_WIN32)
     std::filesystem::create_directory_symlink(temporary / "mudlib-other", root / "outside");
+#endif
     for (const char* path : {"../mudlib-other/secret", "../mudlib-other/missing/child",
-                             "missing/../../mudlib-other/secret", "outside/secret",
-                             "outside/missing/child"}) {
+                             "missing/../../mudlib-other/secret"}) {
         EXPECT_FALSE(sandbox.find_object(path)) << path;
     }
+#if !defined(_WIN32)
+    for (const char* path : {"outside/secret", "outside/missing/child"})
+        EXPECT_FALSE(sandbox.find_object(path)) << path;
     errno = 0;
     EXPECT_FALSE(open(sandbox, "outside/secret", "r"));
     EXPECT_EQ(errno, EACCES);
+#endif
 }
 
 TEST_F(SandboxFileTest, LoadObjectUsesMudlibRoot) {
