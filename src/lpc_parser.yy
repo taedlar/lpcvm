@@ -106,7 +106,7 @@
 %token <int> L_TYPE
 %token <int> L_ASSIGN L_ORDER
 
-%token <long> L_INTEGER
+%token <int64_t> L_INTEGER
 %token <double> L_REAL_NUMBER
 
 %token <std::string> L_IDENTIFIER

@@ -115,13 +115,16 @@ public:
         const auto left = string_at(stack_.size() - 2);
         const auto right = string_at(stack_.size() - 1);
         if (std::holds_alternative<TemporaryString>(stack_[stack_.size() - 2]) &&
-            std::holds_alternative<TemporaryString>(stack_.back()) &&
-            (right.end() == cat_buffer_.data() + cat_buffer_.size()) && (left.end() == right.begin())) {
-            // Both strings are temporary strings and contiguous in the buffer.
-            stack_.pop_back(); // Remove the right operand as it has been merged with the left
-            auto& combined = std::get<TemporaryString>(stack_.back());
-            combined.length = static_cast<uint32_t>(left.size() + right.size());
-            return;
+            std::holds_alternative<TemporaryString>(stack_.back())) {
+            const auto& left_temp = std::get<TemporaryString>(stack_[stack_.size() - 2]);
+            const auto& right_temp = std::get<TemporaryString>(stack_.back());
+            if (static_cast<std::size_t>(right_temp.offset) + right_temp.length == cat_buffer_.size() &&
+                static_cast<std::size_t>(left_temp.offset) + left_temp.length == right_temp.offset) {
+                stack_.pop_back(); // Remove the right operand as it has been merged with the left
+                auto& combined = std::get<TemporaryString>(stack_.back());
+                combined.length = static_cast<uint32_t>(left.size() + right.size());
+                return;
+            }
         }
         constexpr auto max = std::numeric_limits<uint32_t>::max();
         if (left.size() > max || right.size() > max - left.size())

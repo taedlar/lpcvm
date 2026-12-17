@@ -34,7 +34,10 @@ std::shared_ptr<ManagedRuntime> mount_test_fabric(std::initializer_list<const ch
 }
 
 TEST(ASTNodeTest, MutableAssignmentTransfersOwnership) {
-    ASTNode source{AST::Return{std::make_unique<ASTNode>(AST::NumericConst{42L})}, {0, 0, 3, 5}};
+    ASTNode source{
+        AST::Return{std::make_unique<ASTNode>(AST::NumericConst{int64_t{42}})},
+        {0, 0, 3, 5}
+    };
     auto* child = std::get<AST::Return>(source.node).expr.get();
     ASTNode destination{AST::Block{}};
 
@@ -64,6 +67,18 @@ TEST(LpcParserTest, AssignmentAssociativityAndPrecedence) {
     const auto& addition = std::get<AST::BinaryOp>(compound.rhs->node);
     EXPECT_EQ(addition.arg, oparg::ADD);
     EXPECT_EQ(std::get<AST::BinaryOp>(addition.rhs->node).arg, oparg::MUL);
+}
+
+TEST(LpcParserTest, ParsesWideIntegerConstants) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("int f() { return 4294967296; }"));
+    const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
+    const auto& body = *std::get<AST::FunctionDef>(defs.front().node).body;
+    const auto& statements = std::get<AST::List>(std::get<AST::Block>(body.node).stmts->node).elts;
+    const auto& result = *std::get<AST::Return>(statements.front().node).expr;
+    const auto& constant = std::get<AST::NumericConst>(result.node);
+    ASSERT_TRUE(std::holds_alternative<int64_t>(constant.value));
+    EXPECT_EQ(std::get<int64_t>(constant.value), 4294967296LL);
 }
 
 TEST(LpcParserTest, CatchPreservesExpressionAndBlockASTs) {

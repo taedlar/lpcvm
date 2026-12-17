@@ -69,6 +69,10 @@ static void append_utf8 (std::string& out, unsigned int value, const yy::locatio
 %option noyywrap
 %option yylineno
 
+%top{
+#include <cstdint>
+}
+
 %x MULTILINE_COMMENT
 %x RAW_STRING_LITERAL
 %x STRING_LITERAL
@@ -258,7 +262,7 @@ RAW_DELIMITER [\x21-\x27\x2a-\x5b\x5d-\x7e]{0,16}
 [0-9]+\\.[0-9]+([eE][+-]?[0-9]+)? { return yy::LpcParser::make_L_REAL_NUMBER(std::stod(yytext), yyextra->location); }
 [0-9]+[eE][+-]?[0-9]+ { return yy::LpcParser::make_L_REAL_NUMBER(std::stod(yytext), yyextra->location); }
 
-[0-9]+ { return yy::LpcParser::make_L_INTEGER(std::stol(yytext), yyextra->location); }
+[0-9]+ { return yy::LpcParser::make_L_INTEGER(std::stoll(yytext), yyextra->location); }
 
 "->"    { return yy::LpcParser::make_L_ARROW(yyextra->location); }
 "=>"    { return yy::LpcParser::make_L_FAT_ARROW(yyextra->location); }

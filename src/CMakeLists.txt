@@ -7,16 +7,21 @@ bison_target(LPC_PARSER
     DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/lpc_parser.hpp
 )
 
+if(MSVC)
+    list(APPEND FLEX_OPTIONS --wincompat)
+endif()
 flex_target(LPC_LEXER
     lpc_lexer.l
     ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.cpp
     DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.hpp
+    OPTIONS ${FLEX_OPTIONS}
 )
 
 flex_target(PREPROCESSOR
     preprocessor.l
     ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.cpp
     DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.hpp
+    OPTIONS ${FLEX_OPTIONS}
 )
 
 add_library(lpcvm_obj OBJECT
@@ -64,6 +69,10 @@ add_library(lpcvm_obj OBJECT
     fabric_apply.cpp
     fabric_apply.hpp
 )
+
+if(MSVC)
+    target_compile_options(lpcvm_obj PRIVATE /Zc:__cplusplus)
+endif()
 
 target_include_directories(lpcvm_obj PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
