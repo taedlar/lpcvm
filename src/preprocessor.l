@@ -311,6 +311,10 @@ static void expand_text (YY_EXTRA_TYPE ctx, std::string_view text,
 %option reentrant
 %option noyywrap
 
+%top{
+#include <cstdint>
+}
+
 %x COMMENT
 
 %%

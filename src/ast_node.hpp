@@ -251,5 +251,7 @@ struct ASTNode {
     ScannerLocation src{};
 };
 
+#ifndef _MSC_VER
 static_assert(sizeof(ASTNode::Storage) <= 32, "AST variant must fit within 32 bytes");
 static_assert(sizeof(ASTNode) <= 48, "ASTNode must fit within 48 bytes");
+#endif

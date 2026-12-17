@@ -10,7 +10,7 @@ and compiler outline currently under development.
 
 ## Build
 
-Install a C++ compiler, CMake 3.28 or newer, Bison 3.2 or newer, Flex 2.5 or
+Install a C++20 compiler, CMake 3.28 or newer, Bison 3.2 or newer, Flex 2.5 or
 newer, Git, and a build tool such as Make or Ninja. CMake fetches the third-party
 dependencies from GitHub during configuration, so the first configure requires
 network access.

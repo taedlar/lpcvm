@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 4.0)
 project(lpcvm VERSION 1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(CTest)
 include(CMakeDependentOption)
@@ -11,6 +15,11 @@ cmake_dependent_option(BUILD_TESTING "Build unit tests" ON "NOT LPCVM_BUILD_TEST
 
 # dependencies
 include(FetchContent)
+
+if(WIN32)
+    find_program(BISON_EXECUTABLE NAMES bison win_bison REQUIRED)
+    find_program(FLEX_EXECUTABLE NAMES flex win_flex REQUIRED)
+endif()
 
 find_package(BISON 3.2 REQUIRED)
 find_package(FLEX 2.5 REQUIRED)
