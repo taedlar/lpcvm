@@ -126,7 +126,7 @@ TEST_F(IncludeTest, PreservesBoundariesCommentsAndLargeHeaders) {
     LpcCompiler compiler;
     compiler.use_include_directories({root / "first"});
     EXPECT_EQ(compiler.preprocess("#include <value.h>\nNEXT"),
-              "#line 1 \"" + (root / "first/value.h").generic_string() +
+              "#line 1 \"" + std::filesystem::canonical(root / "first/value.h").generic_string() +
               "\"\nTOKEN\n#line 1 \"<unknown>\"\n\nNEXT");
     const std::string comments = "/*\n#include <missing.h>\n*/\n// #include <missing.h>\n";
     EXPECT_EQ(compiler.preprocess(comments), comments);

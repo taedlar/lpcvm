@@ -50,6 +50,11 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           winget install --id WinFlexBison.win_flex_bison --exact --silent --accept-package-agreements --accept-source-agreements
+          $package = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\WinFlexBison.win_flex_bison_*" -Directory |
+            Where-Object { (Test-Path (Join-Path $_.FullName "win_bison.exe")) -and (Test-Path (Join-Path $_.FullName "win_flex.exe")) } |
+            Select-Object -First 1
+          if (-not $package) { throw "WinFlexBison install directory not found" }
+          Add-Content -Path $env:GITHUB_PATH -Value $package.FullName
         shell: pwsh
 
       - name: Configure
