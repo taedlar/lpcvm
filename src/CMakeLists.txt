@@ -8,21 +8,32 @@ bison_target(LPC_PARSER
 )
 
 if(MSVC)
-    list(APPEND FLEX_OPTIONS --wincompat)
-endif()
-flex_target(LPC_LEXER
-    lpc_lexer.l
-    ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.cpp
-    DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.hpp
-    OPTIONS ${FLEX_OPTIONS}
-)
+    flex_target(LPC_LEXER
+        lpc_lexer.l
+        ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.cpp
+        DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.hpp
+        OPTIONS --wincompat
+    )
 
-flex_target(PREPROCESSOR
-    preprocessor.l
-    ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.cpp
-    DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.hpp
-    OPTIONS ${FLEX_OPTIONS}
-)
+    flex_target(PREPROCESSOR
+        preprocessor.l
+        ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.cpp
+        DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.hpp
+        OPTIONS --wincompat
+    )
+else()
+    flex_target(LPC_LEXER
+        lpc_lexer.l
+        ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.cpp
+        DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/lpc_lexer.hpp
+    )
+
+    flex_target(PREPROCESSOR
+        preprocessor.l
+        ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.cpp
+        DEFINES_FILE ${CMAKE_CURRENT_BINARY_DIR}/preprocessor.hpp
+    )
+endif()
 
 add_library(lpcvm_obj OBJECT
     ${BISON_LPC_PARSER_OUTPUTS}
