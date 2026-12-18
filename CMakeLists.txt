@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 
-cmake_minimum_required(VERSION 4.0)
+if(WIN32)
+    cmake_minimum_required(VERSION 4.0) # for FindFlex compatibility on Windows
+else()
+    cmake_minimum_required(VERSION 3.28)
+endif()
+
 project(lpcvm VERSION 1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 include(CTest)
 include(CMakeDependentOption)
