@@ -70,6 +70,12 @@ add_library(lpcvm_obj OBJECT
     fabric_apply.hpp
 )
 
+if(WIN32)
+    # Concurrent win_flex processes can collide on their temporary files.
+    add_custom_target(lpcvm_lexer_generated DEPENDS ${FLEX_LPC_LEXER_OUTPUTS})
+    add_dependencies(lpcvm_obj lpcvm_lexer_generated)
+endif()
+
 if(MSVC)
     target_compile_options(lpcvm_obj PRIVATE /Zc:__cplusplus)
 endif()
