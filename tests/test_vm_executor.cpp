@@ -41,6 +41,23 @@ TEST(VMExecutorTest, ClonePackageRejectsMalformedBytecode) {
     }
 }
 
+TEST(VMExecutorTest, IterationRejectsMalformedBytecode) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    for (const std::vector<uint8_t>& bytecode : {
+            std::vector<uint8_t>{F_ITER_INIT},
+            std::vector<uint8_t>{F_ITER_NEXT},
+            std::vector<uint8_t>{F_PUSH_N, 5, F_ITER_INIT, 0},
+            std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_NEXT, 1},
+            std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_INIT, 0},
+            std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_NEXT, 0}}) {
+        lpcvm::Execution code(fabric);
+        code.binding(fabric, bytecode.data(), bytecode.size());
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        EXPECT_THROW(code.execute(control, stack), std::runtime_error);
+    }
+}
+
 TEST(VMExecutorTest, ScalarMatchHandlesObjectsAndZero) {
     auto runtime = std::make_shared<ManagedRuntime>();
     auto first = lpcvm::create_shared<LpcObject>(runtime, nullptr);

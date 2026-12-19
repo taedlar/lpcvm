@@ -45,7 +45,10 @@ static void reject_nested_switch_labels(const ASTNode& node) {
         [&](const AST::Cond& v) { visit(v.condition); visit(v.body); visit(v.else_body); },
         [&](const AST::PreTestedLoop& v) { visit(v.condition); visit(v.step); visit(v.body); },
         [&](const AST::PostTestedLoop& v) { visit(v.body); visit(v.condition); },
-        [&](const AST::IterativeLoop& v) { visit(v.iter); visit(v.collection); visit(v.body); },
+        [&](const AST::IterativeLoop& v) {
+            if (v.bindings) { visit(v.bindings->key); visit(v.bindings->value); }
+            visit(v.collection); visit(v.body);
+        },
         [&](const AST::Using& v) { visit(v.context); visit(v.body); },
         [&](const AST::Mount& v) { visit(v.res_decl); visit(v.body); visit(v.else_body); },
         [&](const AST::ResourceDecl& v) { visit(v.path); },
@@ -275,6 +278,46 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
             emit_jump_to(F_JUMP, top);
             patch_jump(exit_jump);
             for (auto pos: ctx.breaks)
+                patch_jump(pos);
+        },
+        [&](const AST::IterativeLoop& loop) {
+            if (!loop.bindings || !loop.bindings->value || !loop.collection || !loop.body)
+                throw std::runtime_error("Invalid foreach AST");
+            const auto& bindings = *loop.bindings;
+            emit_expression(*loop.collection);
+            emit(F_STORE_LOCAL, bindings.state_slot);
+            emit(F_POP_N, 1);
+            set_source_location(stmt);
+            emit(F_ITER_INIT, bindings.state_slot);
+            const auto top = position();
+            emit(F_ITER_NEXT, bindings.state_slot);
+            const auto exit_jump = emit_jump(F_JUMP_IF_FALSE);
+            const auto store_target = [&](const ASTNode& target, uint32_t slot) {
+                emit(F_LOAD_LOCAL, slot);
+                if (const auto* var = std::get_if<AST::Variable>(&target.node)) {
+                    emit_variable_store(*var);
+                } else if (const auto* index = std::get_if<AST::Index>(&target.node)) {
+                    emit_expression(*index->container);
+                    emit_expression(*index->index);
+                    emit(F_ROTATE, 3);
+                    emit(F_STORE_INDEX);
+                } else {
+                    throw std::runtime_error("Unsupported foreach assignment target");
+                }
+                emit(F_POP_N, 1);
+            };
+            if (bindings.key)
+                store_target(*bindings.key, bindings.state_slot + 4);
+            store_target(*bindings.value, bindings.state_slot + 5);
+            controls_.push_back({true, local_depth_, using_depth_, {}, {}});
+            emit_statement(*loop.body);
+            auto ctx = std::move(controls_.back());
+            controls_.pop_back();
+            for (auto pos : ctx.continues)
+                patch_jump(pos);
+            emit_jump_to(F_JUMP, top);
+            patch_jump(exit_jump);
+            for (auto pos : ctx.breaks)
                 patch_jump(pos);
         },
         [&](const AST::Switch& switch_stmt) {
@@ -532,6 +575,12 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             emit(F_UNARY_OP, unary_op.arg);
         },
         [&](const AST::BinaryOp& bin_op) {
+            if (bin_op.arg == oparg::COMMA) {
+                emit_expression(*bin_op.lhs);
+                emit(F_POP_N, 1);
+                emit_expression(*bin_op.rhs);
+                return;
+            }
             if (options_.use_string_accumulator && bin_op.arg == oparg::ADD) {
                 std::vector<const ASTNode*> terms;
                 if (collect_string_terms(expr, terms)) {

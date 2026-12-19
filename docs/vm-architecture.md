@@ -70,6 +70,12 @@ stores insert or replace an entry. Both load modes preserve the same stack
 layout as array indexing. String keys are promoted to owned strings before
 lookup, and stored values before insertion.
 
+`F_ITER_INIT` and `F_ITER_NEXT` use six frame-local slots for the retained
+container, visited mapping keys, cursor, removal generation, key, and value.
+The next instruction pushes a success flag. Array traversal reads the live size;
+mapping traversal tracks visited keys and restarts its scan after removals that
+may move entries. Loop scope cleanup releases this state.
+
 `F_COPY depth` duplicates a stack value (`0` selects the top), copying temporary
 string storage as needed. `F_ROTATE n` rotates the top `n` slots one place left.
 These let the compiler retain an indexed target while applying ordinary binary

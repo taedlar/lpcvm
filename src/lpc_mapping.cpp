@@ -73,6 +73,8 @@ LpcMapping::~LpcMapping() {
 
 void LpcMapping::clear() noexcept {
     // Detach storage before releasing references that can destroy other containers.
+    if (size_)
+        ++removal_generation_;
     auto* entries = std::exchange(entries_, nullptr);
     auto indices = std::exchange(indices_, std::monostate{});
     size_ = 0;
@@ -190,6 +192,12 @@ lpcvm::svalue_t* LpcMapping::find(const lpcvm::svalue_t& key) noexcept {
     return index ? &entries_[*index].second : nullptr;
 }
 
+const lpcvm::svalue_pair_t& LpcMapping::entry_at(std::size_t index) const {
+    if (index >= size_)
+        throw std::out_of_range("Mapping entry index out of range");
+    return entries_[index];
+}
+
 const lpcvm::svalue_t* LpcMapping::find(const lpcvm::svalue_t& key) const noexcept {
     const auto index = find_index(key);
     return index ? &entries_[*index].second : nullptr;
@@ -265,6 +273,7 @@ void LpcMapping::erase(const lpcvm::svalue_t& key) {
             indices[bucket] = static_cast<Index>(IX_ERASED);
             ++erased_;
             --size_;
+            ++removal_generation_;
             // Release the removed key and value immediately, retaining capacity.
             entries_[last] = {};
             if (size_ == 0) {

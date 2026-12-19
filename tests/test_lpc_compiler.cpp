@@ -1169,6 +1169,106 @@ TEST(LpcCompilerTest, LoopStatements) {
     }
 }
 
+TEST(LpcCompilerTest, ForeachBindingsAndControlFlow) {
+    struct Case { const char* body; int expected; };
+    for (const auto& test : {
+        Case{"int sum = 0; foreach (int v in ({1, 2, 3})) sum += v; return sum;", 6},
+        Case{"int sum = 0; foreach (int i, int v in ({4, 5})) sum += i * 10 + v; return sum;", 19},
+        Case{"int sum = 0; foreach (int k, int v in ([1: 2, 3: 4])) sum += k + v; return sum;", 10},
+        Case{"int sum = 0; foreach (int v in ([1: 2, 3: 4])) sum += v; return sum;", 6},
+        Case{"int sum = 0; foreach (int v in ({})) sum++; foreach (int v in ([])) sum++; return sum;", 0},
+        Case{"int v; int sum = 0; foreach (v in ({1, 2, 3})) { if (v == 2) continue; if (v == 3) break; sum += v; } return sum * 10 + v;", 13},
+        Case{"int sum = 0; foreach (int a in ({1, 2})) { foreach (int b in ({3, 4})) { int x = 1; if (b == 3) continue; sum += a + b + x; } } return sum;", 13},
+        Case{"int sum = 0; foreach (int v in ({1, 2, 3})) { switch (v) { case 1: continue; case 2: break; } sum += v; } return sum;", 5},
+        Case{"mixed a = ({0, 0}); int i = 0; foreach (a[i++] in ({7, 8})) {} return a[0] * 10 + a[1];", 78},
+        Case{"mixed a = ({0, 0}); int i; foreach (i, a[i] in ({7, 8})) {} return a[0] * 10 + a[1];", 78},
+        Case{"mixed a = ({1, 2}); int sum = 0; foreach (int v in (a = a)) { a = ({}); sum += v; } return sum;", 3},
+        Case{"int calls = 0; mixed a = ({1, 2}); int sum = 0; foreach (int v in (calls++, a)) sum += v; return calls * 10 + sum;", 13},
+        Case{"mapping m = ([0: 1, 1: 2]); int sum = 0; foreach (int k, int v in m) { sum += v; if (k == 0) { m[1] = 4; m[2] = 8; } } return sum;", 13},
+        Case{"mapping m = ([\"a\": 1, \"b\": 2]); int sum = 0; foreach (string k, int v in m) sum += m[k] + v; return sum;", 6},
+        Case{"foreach (int v in ({7})) { int x = 2; return v + x; } return 0;", 9},
+    }) {
+        SCOPED_TRACE(test.body);
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(std::string("int f() { ") + test.body + " }"));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+        ASSERT_TRUE(program->lookup_method("f", &code));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{99});
+        int returned = 0;
+        ASSERT_NO_THROW(returned = code.execute(control, stack));
+        ASSERT_EQ(returned, 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
+        EXPECT_TRUE(control.empty());
+        std::visit([&](const auto& value) {
+            if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+                EXPECT_EQ(value, test.expected);
+            else
+                ADD_FAILURE() << "Expected numeric result";
+        }, stack.top());
+    }
+}
+
+TEST(LpcCompilerTest, ForeachEvaluatesCollectionOnce) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int calls;
+        mixed get_items() { calls++; return ({1, 2, 3}); }
+        int f() {
+            calls = 0;
+            int sum = 0;
+            foreach (int v in get_items()) sum += v;
+            return calls * 10 + sum;
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+    ObjectState state(program->num_variables_inheriting());
+    code.as_with(&state);
+    ASSERT_TRUE(program->lookup_method("f", &code));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(code.execute(control, stack), 1);
+    ASSERT_EQ(stack.size(), 1u);
+    std::visit([](const auto& value) {
+        if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+            EXPECT_EQ(value, 16);
+        else
+            ADD_FAILURE() << "Expected numeric result";
+    }, stack.top());
+}
+
+TEST(LpcCompilerTest, ForeachRejectsInvalidInputs) {
+    for (const auto* source : {
+        "int f() { foreach (int v in ({1})) {} return v; }",
+        "int f() { foreach (int v, int v in ({1})) {} return 0; }",
+    }) {
+        LpcCompiler compiler;
+        EXPECT_FALSE(compiler.parse(source));
+    }
+    {
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse("int f() { foreach ((1 + 2) in ({1})) {} return 0; }"));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+    }
+    {
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse("int f() { foreach (int v in 123) {} return 0; }"));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+        ASSERT_TRUE(program->lookup_method("f", &code));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        EXPECT_THROW(code.execute(control, stack), std::runtime_error);
+    }
+}
+
 TEST(LpcCompilerTest, SwitchMatchesScalarValues) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;

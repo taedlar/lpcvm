@@ -93,8 +93,13 @@ namespace AST {
         std::unique_ptr<ASTNode> body;
         std::unique_ptr<ASTNode> condition;
     };
+    struct IterativeBindings {
+        uint32_t state_slot;
+        std::unique_ptr<ASTNode> key;
+        std::unique_ptr<ASTNode> value;
+    };
     struct IterativeLoop {
-        std::unique_ptr<ASTNode> iter;
+        std::unique_ptr<IterativeBindings> bindings;
         std::unique_ptr<ASTNode> collection;
         std::unique_ptr<ASTNode> body;
     };

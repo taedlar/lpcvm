@@ -64,7 +64,26 @@ are visible through aliases. Indexed expressions can be nested.
 ### Statements and Control Flow
 
 The current statement set covers blocks with local variables, `if`/`else`,
-`while`, `do`/`while`, `for`, `break`, `continue`, and `return`.
+`while`, `do`/`while`, `for`, `foreach`, `break`, `continue`, and `return`.
+
+`foreach (value in collection)` assigns each array or mapping value to an
+existing assignment target or a newly declared variable, for example
+`foreach (mixed value in items)`. With two targets,
+`foreach (int index, mixed value in items)` assigns an array index and value,
+or a mapping key and value. Each declaration includes its own type and is
+scoped to the loop; targets may also be existing variables or indexed lvalues.
+The collection expression is evaluated once. Each entry's key and value are
+read before assigning the targets, which are assigned left to right. Other
+collection types raise an error. `break`, `continue`, and `return` work as in
+other loops.
+
+Iteration observes the live container. Arrays are traversed in index order,
+checking the current length and reading each element when reached. Mapping
+order is unspecified; each key is visited at most once, deleted keys not yet
+visited are skipped, newly inserted keys can be visited, and values are read
+when their keys are visited. Reinserting an already visited key does not visit
+it again. Continuously adding entries can prevent a loop from terminating.
+Mapping iteration retains the visited keys until the loop exits.
 
 `switch (expression) statement` evaluates its selector once, then enters the
 matching `case` literal or `default`; execution falls through until a `break` or
