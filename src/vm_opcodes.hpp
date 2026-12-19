@@ -56,6 +56,7 @@
     X(F_LOAD_USING) \
     X(F_CALL_OTHER) \
     X(F_CLONE_PACKAGE) \
+    X(F_MATCH_SCALAR) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -73,6 +74,12 @@
 /// where a void key denotes a positional initializer. Its operand is the pair count.
 /// It pushes the cloned object's handle.
 /// F_COPY duplicates the value at the given depth (zero is the top).
+/// F_MATCH_SCALAR 0 consumes two scalar values and pushes whether they match;
+/// argument 1 validates the top value without consuming it.
+/// Integers match by value across widths/signs, floats match their own type,
+/// strings match by content, and live object handles match by identity.
+/// Numeric zero matches numeric zero, void, or an expired object handle.
+/// Compound values are rejected.
 /// F_ROTATE rotates the top argument values one position left.
 /// F_LOAD_INDEX: [container, index] -> [value] (0), or [container, index, value] (1).
 /// F_STORE_INDEX: [container, index, value] -> [value]; argument must be zero.

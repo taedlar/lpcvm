@@ -1169,6 +1169,218 @@ TEST(LpcCompilerTest, LoopStatements) {
     }
 }
 
+TEST(LpcCompilerTest, SwitchMatchesScalarValues) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        int f(mixed x) {
+            switch (x) {
+                int local;
+                case 0: return 10;
+                case 1: return 11;
+                case 1.0: return 12;
+                case "ab": return 13;
+                default: return 14;
+            }
+        }
+        int temporary() { return f("a" + "b"); }
+    )"));
+    auto prog = compiler.generate_code();
+    ASSERT_NE(prog, nullptr) << (compiler.messages().empty() ? "" : compiler.messages().back().text);
+    lpcvm::Execution entry(runtime);
+    ASSERT_TRUE(prog->lookup_method("f", &entry));
+    auto buffer = runtime->make_buffer();
+    buffer->data = "ab";
+    auto object = lpcvm::create_shared<LpcObject>(runtime, prog);
+    lpcvm::ObjectHandle expired;
+    {
+        auto temporary = lpcvm::create_shared<LpcObject>(runtime, prog);
+        expired = lpcvm::ObjectHandle(temporary);
+    }
+    struct TestCase {
+        SValue value;
+        uint32_t expected;
+    };
+    for (const auto& test : std::vector<TestCase>{
+        {std::monostate{}, 10}, {int32_t{0}, 10}, {uint64_t{0}, 10},
+        {float{0}, 10}, {double{-0.0}, 10}, {int32_t{1}, 11},
+        {int64_t{1}, 11}, {uint64_t{1}, 11}, {double{1}, 12},
+        {float{1}, 14}, {int32_t{-1}, 14}, {uint64_t{UINT64_MAX}, 14},
+        {runtime->make_shared_string("ab"), 13}, {buffer, 13},
+        {lpcvm::ObjectHandle(object), 14}, {expired, 10},
+        {runtime->make_shared_string("other"), 14}
+    }) {
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(SValue(int32_t{99}));
+        stack.push(test.value);
+        ASSERT_EQ(entry.execute(control, stack, 1), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
+        EXPECT_EQ(std::get<uint32_t>(stack.top()), test.expected);
+        EXPECT_TRUE(control.empty());
+    }
+    ASSERT_TRUE(prog->lookup_method("temporary", &entry));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 13u);
+}
+
+TEST(LpcCompilerTest, SwitchFallthroughAndSingleEvaluation) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int f(int x) {
+            int result = 0;
+            switch (x++) {
+                default: result = 9; break;
+                case 0: result += 1;
+                case 1: result += 2; break;
+            }
+            return x * 10 + result;
+        }
+    )"));
+    auto prog = compiler.generate_code();
+    ASSERT_NE(prog, nullptr);
+    lpcvm::Execution entry;
+    ASSERT_TRUE(prog->lookup_method("f", &entry));
+    for (const auto& [arg, expected] : {
+        std::pair{int32_t{0}, int64_t{13}}, {int32_t{1}, int64_t{22}},
+        {int32_t{7}, int64_t{89}}
+    }) {
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(SValue(arg));
+        ASSERT_EQ(entry.execute(control, stack, 1), 1);
+        ASSERT_EQ(stack.size(), 1u);
+        std::visit([&](const auto& value) {
+            if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+                EXPECT_EQ(static_cast<int64_t>(value), expected);
+            else
+                ADD_FAILURE() << "non-numeric result";
+        }, stack.top());
+    }
+}
+
+TEST(LpcCompilerTest, SwitchStackedLabelsAndNoMatch) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int f(int x) {
+            int result = 5;
+            switch (x) {
+                int local;
+                case 1: case 2: result = 8; break;
+            }
+            switch (x) case 3: result = 9;
+            return result;
+        }
+    )"));
+    auto prog = compiler.generate_code();
+    ASSERT_NE(prog, nullptr);
+    lpcvm::Execution entry;
+    ASSERT_TRUE(prog->lookup_method("f", &entry));
+    for (const auto& [arg, expected] : {
+        std::pair{int32_t{0}, uint32_t{5}}, {int32_t{1}, uint32_t{8}},
+        {int32_t{2}, uint32_t{8}}, {int32_t{3}, uint32_t{9}}
+    }) {
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(SValue(int32_t{99}));
+        stack.push(SValue(arg));
+        ASSERT_EQ(entry.execute(control, stack, 1), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
+        EXPECT_EQ(std::get<uint32_t>(stack.top()), expected);
+    }
+}
+
+TEST(LpcCompilerTest, SwitchBreakContinueAndLocalScopes) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int f(int x) {
+            int i = 0;
+            int total = 0;
+            while (i < 4) {
+                i++;
+                switch (i) {
+                    int local;
+                    case 1: { int extra; continue; }
+                    case 2:
+                        switch (x) {
+                            case 1: total += 10; break;
+                            default: total += 20;
+                        }
+                        total += 1;
+                        break;
+                    case 3: while (1) { int inner; break; } total += 3; break;
+                    default: total += 4;
+                }
+                total += 100;
+            }
+            return total;
+        }
+    )"));
+    auto prog = compiler.generate_code();
+    ASSERT_NE(prog, nullptr) << (compiler.messages().empty() ? "" : compiler.messages().back().text);
+    lpcvm::Execution entry;
+    ASSERT_TRUE(prog->lookup_method("f", &entry));
+    for (const auto& [arg, expected] : {std::pair{1, 318}, {0, 328}}) {
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(SValue(int32_t{99}));
+        stack.push(SValue(int32_t{arg}));
+        ASSERT_EQ(entry.execute(control, stack, 1), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
+        std::visit([&](const auto& value) {
+            if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+                EXPECT_EQ(static_cast<int64_t>(value), expected);
+            else
+                ADD_FAILURE() << "non-numeric result";
+        }, stack.top());
+    }
+}
+
+TEST(LpcCompilerTest, SwitchRejectsInvalidLabelsAndCompoundValues) {
+    for (const auto* source : {
+        "int f(int x) { switch (x) { case 1: break; case 1: break; } return 0; }",
+        "int f(int x) { switch (x) { case 0: break; case 0.0: break; } return 0; }",
+        "int f(int x) { switch (x) { case \"a\": break; case \"a\": break; } return 0; }",
+        "int f(int x) { switch (x) { default: break; default: break; } return 0; }",
+        "int f(int x) { switch (x) { { case 1: break; } } return 0; }",
+        "int f(int x) { switch (x) { case 1: { case 2: break; } } return 0; }",
+        "int f(int x) { switch (x) { if (x) case 1: break; } return 0; }",
+        "int f(int x) { switch (x) { foreach (x in x) case 1: break; } return 0; }",
+        "int f(int x) { switch (x) { catch { case 1: break; }; } return 0; }",
+        "int f(int x) { switch (x) { switch (catch { case 1: break; }) {} } return 0; }",
+        "int f(int x) { switch (x) { case 1: continue; } return 0; }"
+    }) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(source));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+        EXPECT_FALSE(compiler.messages().empty());
+    }
+    auto runtime = std::make_shared<ManagedRuntime>();
+    for (const auto* source : {
+        "int f() { switch (({1})) { default: break; } return 0; }",
+        "int f() { switch (([])) {} return 0; }"
+    }) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        compiler.use_fabric(runtime);
+        ASSERT_TRUE(compiler.parse(source));
+        auto prog = compiler.generate_code();
+        ASSERT_NE(prog, nullptr);
+        lpcvm::Execution entry(runtime);
+        ASSERT_TRUE(prog->lookup_method("f", &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
+    }
+}
+
 TEST(LpcCompilerTest, ShortCircuitLogicalOperators) {
     struct TestCase {
         const char* source;

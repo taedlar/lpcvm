@@ -142,7 +142,7 @@
 %type <ASTNode> stmt_list stmt
 %type <ASTNode> local_decl_list var_list new_var loop_init opt_comma_expr
 %type <ASTNode> do_stmt for_stmt foreach_stmt if_stmt opt_else_stmt return_stmt while_stmt
-%type <ASTNode> switch_stmt destruct_stmt
+%type <ASTNode> switch_stmt label destruct_stmt
 %type <ASTNode> expr_or_block const_expr comma_expr lvalue expr0 expr4
 %type <ASTNode> aggregation expr_list assoc_list
 %type <ASTNode> catch_clause function_call arg_list arguments argument kwarg
@@ -638,7 +638,10 @@ stmt_list
 
 stmt
     : label stmt
-        { $$ = $2; }
+        {
+            std::get<AST::SwitchLabel>($1.node).statement = std::make_unique<ASTNode>(std::move($2));
+            $$ = $1;
+        }
     | comma_expr ';'
     | L_USING '(' expr4[context] ')' stmt[body]
         {
@@ -677,11 +680,13 @@ label
         {
             if (yyget_extra(yyscanner)->switch_depth == 0)
                 throw parse_error("case label outside switch", @1, yyget_extra(yyscanner));
+            ASSIGN_AST($$, @1, AST::SwitchLabel{std::make_unique<ASTNode>(std::move($2)), nullptr});
         }
     | L_DEFAULT ':'
         {
             if (yyget_extra(yyscanner)->switch_depth == 0)
                 throw parse_error("default label outside switch", @1, yyget_extra(yyscanner));
+            ASSIGN_AST($$, @1, AST::SwitchLabel{nullptr, nullptr});
         }
     ;
 

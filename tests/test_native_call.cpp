@@ -478,6 +478,27 @@ TEST_F(NativeCallTest, BreakAndContinueExitUsingContexts) {
     )")), 14);
 }
 
+TEST_F(NativeCallTest, SwitchBreakAndContinueExitUsingContexts) {
+    EXPECT_EQ(std::get<int32_t>(run(R"(
+        int main() {
+            int count = 0;
+            int result = 0;
+            mount ("test" => Module);
+            while (count < 2) {
+                count++;
+                switch (count) {
+                    case 1:
+                        using (Module) { result += ::value(); continue; }
+                    default:
+                        using (Module) { result += ::value(); break; }
+                }
+                using (Module) { result += ::value(); }
+            }
+            return result;
+        }
+    )")), 21);
+}
+
 TEST_F(NativeCallTest, UnaliasedGlobalMountImportsOnlyReferencedMethodsIntoSlotZero) {
     std::shared_ptr<ObjectClass> program;
     {

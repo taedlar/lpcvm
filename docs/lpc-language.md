@@ -66,6 +66,20 @@ are visible through aliases. Indexed expressions can be nested.
 The current statement set covers blocks with local variables, `if`/`else`,
 `while`, `do`/`while`, `for`, `break`, `continue`, and `return`.
 
+`switch (expression) statement` evaluates its selector once, then enters the
+matching `case` literal or `default`; execution falls through until a `break` or
+the end of the body. Stacked labels are allowed, but labels must occur directly
+in the switch body, not inside nested statements. Duplicate case values and
+multiple defaults are rejected. `break` exits the innermost loop or switch;
+`continue` targets the innermost loop.
+
+Nonzero integers match by value across integer representations. Nonzero floats
+and doubles match only their own type and value; strings match by content.
+Numeric zero matches any numeric zero, an uninitialized value, or an expired
+object handle. Live object handles do not match numeric or string cases;
+handle-valued case labels are not yet supported. Compound selectors are
+rejected.
+
 ### Resource descriptors and module calls
 
 LPCVM separates naming a dependency from acquiring and calling it. A resource

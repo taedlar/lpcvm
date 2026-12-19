@@ -74,6 +74,11 @@ lookup, and stored values before insertion.
 string storage as needed. `F_ROTATE n` rotates the top `n` slots one place left.
 These let the compiler retain an indexed target while applying ordinary binary
 or unary instructions, without evaluating its array or index expressions again.
+`F_MATCH_SCALAR 1` validates the top value without consuming it; argument `0`
+consumes two scalar values and pushes their match result. It compares integers
+by value, nonzero floats and doubles only within their own type, strings by
+content, and live object handles by identity. Numeric zeros match across types
+and also match void or expired object handles; compound values are rejected.
 
 Temporary strings are immutable and owned by their data stack. Stack slots are
 read-only to callers; controlled local copies duplicate temporary string bytes,
@@ -188,7 +193,7 @@ in [vm_opcodes.hpp](../src/vm_opcodes.hpp); execution handlers live in
 | Constants | `F_CONST_I4/I8/U4/U8/F4/F8`, `F_CONST_STR` | Push a typed constant-pool entry. |
 | Storage | `F_LOAD_LOCAL`, `F_STORE_LOCAL`, `F_LOAD_GLOBAL`, `F_STORE_GLOBAL` | Load a slot or copy the top value into it; stores preserve the top value. |
 | Local buffer | `F_STORE_LOCAL_BUFFER`, `F_STR_FINISH_LOCAL` | Copy the top string, or move the active accumulator, into a fabric-pooled `LpcBuffer` local, reusing an unshared buffer; the stored value is left on the stack. |
-| Operators | `F_UNARY_OP`, `F_BINARY_OP` | Replace one or two operands with an operation result. |
+| Operators | `F_UNARY_OP`, `F_BINARY_OP`, `F_MATCH_SCALAR` | Apply an operator or validate and match scalar values. |
 | String accumulator | `F_STR_BEGIN`, `F_STR_APPEND`, `F_STR_FINISH` | Consume a string to begin/append a chain, or push its completed temporary result. Arguments must be zero. |
 | Calls | `F_PUSH_FUNC`, `F_CALL`, `F_ADJUST_ARGS`, `F_RETURN` | Select a function, enter and normalize its frame, or return values to the caller. |
 | Branches | `F_JUMP`, `F_JUMP_IF_FALSE`, `F_JUMP_IF_FALSE_OR_POP`, `F_JUMP_IF_TRUE_OR_POP` | Change the program counter, optionally testing or removing the top value. |

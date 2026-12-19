@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <unordered_map>
 #include "ast_node.hpp"
 #include "vm_opcodes.hpp"
 
@@ -42,14 +43,18 @@ namespace lpcvm {
             EXPRESSION
         } context_;
 
-        /// Tracks an enclosing loop so break/continue can be patched and locals unwound.
-        struct LoopContext {
-            std::size_t local_depth; // number of block locals allocated when entering the loop
+        struct ControlContext {
+            bool is_loop;
+            std::size_t local_depth; // number of block locals allocated when entering the construct
             std::size_t using_depth; // active using contexts that survive break/continue
             std::vector<std::size_t> breaks;
             std::vector<std::size_t> continues;
         };
-        std::vector<LoopContext> loops_;
+        struct SwitchContext {
+            std::unordered_map<const ASTNode*, std::size_t> labels;
+        };
+        std::vector<ControlContext> controls_;
+        std::vector<SwitchContext> switches_;
         std::size_t local_depth_ = 0; // number of block locals currently allocated
         std::size_t using_depth_ = 0; // runtime mount and object contexts
         std::vector<std::shared_ptr<SymbolTable::Entry>> using_contexts_; // null entries denote object contexts
@@ -60,6 +65,7 @@ namespace lpcvm {
         void grow_bytecode(std::size_t length);
         void emit_static_call(uint32_t index, const AST::List& args);
         void emit_string_terms(const std::vector<const ASTNode*>& terms, const ASTNode& expr);
+        void emit_switch(const AST::Switch& switch_stmt);
         void set_source_location(const ASTNode& expr) {
             if (prog_ && expr.src.lineno > 0)
                 prog_->set_source_location(position(), expr.src.current_file, expr.src.current_func,
