@@ -224,6 +224,35 @@ static void ast_dump(const ASTNode* ast, bool newline, const SymbolTable* global
             indent_level--;
             std::cout << ")";
         },
+        [&](const AST::Switch& switch_stmt) {
+            std::cout << "AST::Switch(" << std::endl;
+            indent_level++;
+            std::cout << std::string(indent_level * 2, ' ') << "condition = ";
+            ast_dump(switch_stmt.condition.get(), false, globals);
+            std::cout << comma_sep << std::string(indent_level * 2, ' ') << "body = ";
+            ast_dump(switch_stmt.body.get(), false, globals);
+            indent_level--;
+            std::cout << ")";
+        },
+        [&](const AST::SwitchLabel& label) {
+            std::cout << "AST::SwitchLabel(" << std::endl;
+            indent_level++;
+            std::cout << std::string(indent_level * 2, ' ') << "value = ";
+            if (label.value)
+                ast_dump(label.value.get(), false, globals);
+            else
+                std::cout << "default";
+            std::cout << comma_sep << std::string(indent_level * 2, ' ') << "statement = ";
+            ast_dump(label.statement.get(), false, globals);
+            indent_level--;
+            std::cout << ")";
+        },
+        [&](const AST::Break&) {
+            std::cout << "AST::Break()";
+        },
+        [&](const AST::StringLiteral& literal) {
+            std::cout << "AST::StringLiteral(index = " << literal.idx << ")";
+        },
         [&](const AST::Return& ret_stmt) {
             std::cout << "AST::Return(";
             if (ret_stmt.expr) {

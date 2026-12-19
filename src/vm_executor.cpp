@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
 /// @brief The common type of two arithmetic operands (usual arithmetic conversions).
@@ -35,6 +36,18 @@ struct PromotedType {
     }
     using type = decltype(select());
 };
+
+template<typename L, typename R>
+static bool match_numeric_values(L lhs, R rhs) {
+    if (lhs == 0 && rhs == 0)
+        return true;
+    if constexpr (std::is_integral_v<L> && std::is_integral_v<R>)
+        return std::cmp_equal(lhs, rhs);
+    else if constexpr (std::is_same_v<L, R>)
+        return lhs == rhs;
+    else
+        return false;
+}
 
 /// @brief LPC truthiness: object handles are true only while their object is alive.
 /// Non-zero numbers and other non-void values are true.
@@ -480,6 +493,64 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             }, lhs, rhs);
             stack.pop_n(2);
             stack.push(result);
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_MATCH_SCALAR) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing scalar match argument");
+            oparg = (extended_arg << 8) | *pc++;
+            if (oparg > 1)
+                throw std::runtime_error("Invalid scalar match argument");
+            const auto count = oparg == 1 ? 1u : 2u;
+            if (stack.size() < fp || stack.size() - fp < count)
+                throw std::runtime_error("Evaluation stack underflow");
+            const auto base = stack.size() - count;
+            const auto is_scalar = [](const SValue& value) {
+                return std::holds_alternative<std::monostate>(value) ||
+                    std::holds_alternative<LpcObject::HandleType>(value) ||
+                    std::visit([](const auto& v) {
+                        return std::is_arithmetic_v<std::decay_t<decltype(v)>>;
+                    }, value) || is_string(value);
+            };
+            if (!is_scalar(stack[base]) || (count == 2 && !is_scalar(stack[base + 1])))
+                throw std::runtime_error("Scalar match does not support compound values");
+            if (count == 2) {
+                bool matches;
+                if (is_string(stack[base]) && is_string(stack[base + 1])) {
+                    matches = stack.string_at(base) == stack.string_at(base + 1);
+                } else {
+                    matches = std::visit([](const auto& lhs, const auto& rhs) {
+                        using L = std::decay_t<decltype(lhs)>;
+                        using R = std::decay_t<decltype(rhs)>;
+                        if constexpr (std::is_arithmetic_v<L> && std::is_arithmetic_v<R>)
+                            return match_numeric_values(lhs, rhs);
+                        else if constexpr (std::is_same_v<L, LpcObject::HandleType> &&
+                                           std::is_same_v<R, LpcObject::HandleType>)
+                            return lhs.expired() ? rhs.expired() : !rhs.expired() && lhs == rhs;
+                        else if constexpr (std::is_same_v<L, LpcObject::HandleType> &&
+                                           std::is_arithmetic_v<R>)
+                            return lhs.expired() && rhs == 0;
+                        else if constexpr (std::is_arithmetic_v<L> &&
+                                           std::is_same_v<R, LpcObject::HandleType>)
+                            return lhs == 0 && rhs.expired();
+                        else if constexpr (std::is_same_v<L, LpcObject::HandleType> &&
+                                           std::is_same_v<R, std::monostate>)
+                            return lhs.expired();
+                        else if constexpr (std::is_same_v<L, std::monostate> &&
+                                           std::is_same_v<R, LpcObject::HandleType>)
+                            return rhs.expired();
+                        else if constexpr (std::is_same_v<L, std::monostate> && std::is_arithmetic_v<R>)
+                            return rhs == 0;
+                        else if constexpr (std::is_arithmetic_v<L> && std::is_same_v<R, std::monostate>)
+                            return lhs == 0;
+                        else
+                            return std::is_same_v<L, std::monostate> && std::is_same_v<R, std::monostate>;
+                    }, stack[base], stack[base + 1]);
+                }
+                stack.pop_n(2);
+                stack.push(SValue(static_cast<int32_t>(matches)));
+            }
             VM_DISPATCH();
         }
 

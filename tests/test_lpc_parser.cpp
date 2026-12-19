@@ -185,6 +185,69 @@ TEST(LpcParserTest, SwitchLabels) {
     }
 }
 
+TEST(LpcParserTest, SwitchAstPreservesLabelsAndStatements) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(
+        "void f(int x) {\n"
+        "  switch (x) {\n"
+        "    case 1:\n"
+        "    case \"two\": x = 2;\n"
+        "    x = 3;\n"
+        "    default: { case 4: switch (x) { default: break; } }\n"
+        "    return;\n"
+        "  }\n"
+        "}"));
+    const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
+    const auto& function = std::get<AST::FunctionDef>(defs.front().node);
+    const auto& function_stmts = std::get<AST::List>(
+        std::get<AST::Block>(function.body->node).stmts->node).elts;
+    ASSERT_EQ(function_stmts.size(), 1u);
+    const auto& switch_node = function_stmts.front();
+    const auto& outer = std::get<AST::Switch>(switch_node.node);
+    EXPECT_EQ(std::get<AST::Variable>(outer.condition->node).entry->name, "x");
+    const auto& stmts = std::get<AST::List>(
+        std::get<AST::Block>(outer.body->node).stmts->node).elts;
+    ASSERT_EQ(stmts.size(), 4u);
+
+    const auto& first = std::get<AST::SwitchLabel>(stmts[0].node);
+    ASSERT_NE(first.value, nullptr);
+    EXPECT_EQ(std::get<uint32_t>(std::get<AST::NumericConst>(first.value->node).value), 1u);
+    EXPECT_EQ(stmts[0].src.lineno, 3);
+    EXPECT_EQ(stmts[0].src.column, 5);
+    EXPECT_EQ(first.value->src.lineno, 3);
+    EXPECT_EQ(first.value->src.column, 10);
+    ASSERT_NE(first.statement, nullptr);
+    const auto& second = std::get<AST::SwitchLabel>(first.statement->node);
+    ASSERT_NE(second.value, nullptr);
+    EXPECT_EQ(std::get<AST::StringLiteral>(second.value->node).idx,
+              compiler.get_consts()->find("two"));
+    EXPECT_EQ(first.statement->src.lineno, 4);
+    EXPECT_EQ(first.statement->src.column, 5);
+    ASSERT_NE(second.statement, nullptr);
+    EXPECT_TRUE(std::holds_alternative<AST::Assign>(second.statement->node));
+    EXPECT_TRUE(std::holds_alternative<AST::Assign>(stmts[1].node));
+
+    const auto& fallback = std::get<AST::SwitchLabel>(stmts[2].node);
+    EXPECT_EQ(fallback.value, nullptr);
+    EXPECT_EQ(stmts[2].src.lineno, 6);
+    ASSERT_NE(fallback.statement, nullptr);
+    const auto& nested_stmts = std::get<AST::List>(
+        std::get<AST::Block>(fallback.statement->node).stmts->node).elts;
+    ASSERT_EQ(nested_stmts.size(), 1u);
+    const auto& nested_label = std::get<AST::SwitchLabel>(nested_stmts[0].node);
+    ASSERT_NE(nested_label.value, nullptr);
+    ASSERT_NE(nested_label.statement, nullptr);
+    const auto& inner = std::get<AST::Switch>(nested_label.statement->node);
+    const auto& inner_stmts = std::get<AST::List>(
+        std::get<AST::Block>(inner.body->node).stmts->node).elts;
+    ASSERT_EQ(inner_stmts.size(), 1u);
+    const auto& inner_default = std::get<AST::SwitchLabel>(inner_stmts[0].node);
+    EXPECT_EQ(inner_default.value, nullptr);
+    ASSERT_NE(inner_default.statement, nullptr);
+    EXPECT_TRUE(std::holds_alternative<AST::Break>(inner_default.statement->node));
+    EXPECT_TRUE(std::holds_alternative<AST::Return>(stmts[3].node));
+}
+
 TEST(LpcParserTest, RejectsMalformedSwitchLabels) {
     for (const auto* source : {
         "void f(int x) { switch (x) { case : break; } }",

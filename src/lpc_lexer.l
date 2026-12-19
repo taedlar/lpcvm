@@ -259,7 +259,7 @@ RAW_DELIMITER [\x21-\x27\x2a-\x5b\x5d-\x7e]{0,16}
     throw yy::LpcParser::syntax_error(yyextra->location, "Unterminated raw string literal");
 }
 
-[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)? { return yy::LpcParser::make_L_REAL_NUMBER(std::stod(yytext), yyextra->location); }
+[0-9]+\.[0-9]+([eE][+-]?[0-9]+)? { return yy::LpcParser::make_L_REAL_NUMBER(std::stod(yytext), yyextra->location); }
 [0-9]+[eE][+-]?[0-9]+ { return yy::LpcParser::make_L_REAL_NUMBER(std::stod(yytext), yyextra->location); }
 
 [0-9]+ { return yy::LpcParser::make_L_INTEGER(std::stoll(yytext), yyextra->location); }

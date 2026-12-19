@@ -109,6 +109,10 @@ namespace AST {
         std::unique_ptr<ASTNode> condition;
         std::unique_ptr<ASTNode> body;
     };
+    struct SwitchLabel {
+        std::unique_ptr<ASTNode> value; // null for default
+        std::unique_ptr<ASTNode> statement;
+    };
     struct Catch {
         std::unique_ptr<ASTNode> expr;
     };
@@ -212,6 +216,7 @@ struct ASTNode {
         AST::Break,
         AST::Continue,
         AST::Switch,
+        AST::SwitchLabel,
         AST::Catch,
         AST::Destruct,
         AST::ArrayLiteral,

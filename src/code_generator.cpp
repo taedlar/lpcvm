@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "code_generator.hpp"
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 #include <variant>
 
@@ -27,6 +28,44 @@ static bool collect_string_terms(const ASTNode& expression, std::vector<const AS
     }
     terms.push_back(&expression);
     return true;
+}
+
+static void reject_nested_switch_labels(const ASTNode& node) {
+    const auto visit = [](const std::unique_ptr<ASTNode>& child) {
+        if (child)
+            reject_nested_switch_labels(*child);
+    };
+    std::visit(overloaded {
+        [&](const AST::Switch& v) { visit(v.condition); },
+        [](const AST::SwitchLabel&) {
+            throw std::runtime_error("Switch labels must be directly in the switch body");
+        },
+        [&](const AST::Block& v) { visit(v.stmts); },
+        [&](const AST::List& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
+        [&](const AST::Cond& v) { visit(v.condition); visit(v.body); visit(v.else_body); },
+        [&](const AST::PreTestedLoop& v) { visit(v.condition); visit(v.step); visit(v.body); },
+        [&](const AST::PostTestedLoop& v) { visit(v.body); visit(v.condition); },
+        [&](const AST::IterativeLoop& v) { visit(v.iter); visit(v.collection); visit(v.body); },
+        [&](const AST::Using& v) { visit(v.context); visit(v.body); },
+        [&](const AST::Mount& v) { visit(v.res_decl); visit(v.body); visit(v.else_body); },
+        [&](const AST::ResourceDecl& v) { visit(v.path); },
+        [&](const AST::Return& v) { visit(v.expr); },
+        [&](const AST::Catch& v) { visit(v.expr); },
+        [&](const AST::Destruct& v) { visit(v.target); },
+        [&](const AST::ArrayLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
+        [&](const AST::MappingLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
+        [&](const AST::Index& v) { visit(v.container); visit(v.index); },
+        [&](const AST::Assign& v) { visit(v.lhs); visit(v.rhs); },
+        [&](const AST::UnaryOp& v) { visit(v.operand); },
+        [&](const AST::BinaryOp& v) { visit(v.lhs); visit(v.rhs); },
+        [&](const AST::TernaryOp& v) { visit(v.condition); visit(v.true_expr); visit(v.false_expr); },
+        [&](const AST::FunctionCall& v) { visit(v.arguments); },
+        [&](const AST::ResourceCall& v) { visit(v.acquisition); visit(v.arguments); },
+        [&](const AST::CallOther& v) { visit(v.object); visit(v.arguments); },
+        [&](const AST::KeywordArgument& v) { visit(v.value); },
+        [&](const AST::New& v) { visit(v.blueprint); visit(v.arg_list); },
+        [](const auto&) {}
+    }, node.node);
 }
 
 void Bytecode::grow_bytecode(std::size_t length) {
@@ -71,6 +110,116 @@ void Bytecode::emit_variable_store(const AST::Variable& var) {
     emit(op, std::get<uint32_t>(*var.entry->value));
 }
 
+void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
+    if (!switch_stmt.condition || !switch_stmt.body)
+        throw std::runtime_error("Invalid switch AST");
+
+    using NumericKey = std::variant<int64_t, uint64_t, float, double>;
+    std::set<NumericKey> numeric_cases;
+    std::set<ConstPool::IndexType> string_cases;
+    std::vector<const ASTNode*> cases;
+    const ASTNode* default_label = nullptr;
+    const auto collect_labels = [&](const ASTNode& statement) {
+        const ASTNode* node = &statement;
+        while (const auto* label = std::get_if<AST::SwitchLabel>(&node->node)) {
+            if (!label->statement)
+                throw std::runtime_error("Switch label has no statement");
+            if (!label->value) {
+                if (default_label)
+                    throw std::runtime_error("Duplicate default label");
+                default_label = node;
+            } else if (const auto* number = std::get_if<AST::NumericConst>(&label->value->node)) {
+                const auto key = std::visit([](auto value) -> NumericKey {
+                    using T = decltype(value);
+                    if (value == 0)
+                        return uint64_t{0};
+                    if constexpr (std::is_integral_v<T>) {
+                        if constexpr (std::is_signed_v<T>) {
+                            if (value < 0)
+                                return static_cast<int64_t>(value);
+                        }
+                        return static_cast<uint64_t>(value);
+                    } else {
+                        return value;
+                    }
+                }, number->value);
+                if (!numeric_cases.insert(key).second)
+                    throw std::runtime_error("Duplicate case value");
+                cases.push_back(node);
+            } else if (const auto* string = std::get_if<AST::StringLiteral>(&label->value->node)) {
+                if (!string_cases.insert(string->idx).second)
+                    throw std::runtime_error("Duplicate case value");
+                cases.push_back(node);
+            } else {
+                throw std::runtime_error("Switch case requires a literal value");
+            }
+            node = label->statement.get();
+        }
+        reject_nested_switch_labels(*node);
+    };
+
+    const auto* block = std::get_if<AST::Block>(&switch_stmt.body->node);
+    const AST::List* statements = nullptr;
+    if (block) {
+        if (!block->stmts || !(statements = std::get_if<AST::List>(&block->stmts->node)))
+            throw std::runtime_error("Invalid switch body");
+        for (const auto& stmt : statements->elts)
+            collect_labels(stmt);
+    } else {
+        collect_labels(*switch_stmt.body);
+    }
+
+    emit_expression(*switch_stmt.condition);
+    set_source_location(*switch_stmt.condition);
+    emit(F_MATCH_SCALAR, 1);
+    controls_.push_back({false, local_depth_, using_depth_, {}, {}});
+    switches_.push_back({});
+
+    const auto num_locals = block ? block->num_locals : 0;
+    if (num_locals) {
+        if (num_locals == UINT32_MAX)
+            throw std::length_error("Too many switch locals");
+        emit(F_PUSH_N, num_locals);
+        emit(F_ROTATE, num_locals + 1);
+        local_depth_ += num_locals;
+    }
+
+    for (const auto* node : cases) {
+        const auto& label = std::get<AST::SwitchLabel>(node->node);
+        emit(F_COPY, 0);
+        emit_expression(*label.value);
+        set_source_location(*node);
+        emit(F_MATCH_SCALAR, 0);
+        const auto next = emit_jump(F_JUMP_IF_FALSE);
+        emit(F_POP_N, 1);
+        const auto target = emit_jump(F_JUMP);
+        switches_.back().labels.emplace(node, target);
+        patch_jump(next);
+    }
+    emit(F_POP_N, 1);
+    const auto no_match = emit_jump(F_JUMP);
+    if (default_label)
+        switches_.back().labels.emplace(default_label, no_match);
+
+    if (statements) {
+        for (const auto& stmt : statements->elts)
+            emit_statement(stmt);
+    } else {
+        emit_statement(*switch_stmt.body);
+    }
+    if (!default_label)
+        patch_jump(no_match);
+    if (num_locals) {
+        emit(F_POP_N, num_locals);
+        local_depth_ -= num_locals;
+    }
+    auto ctx = std::move(controls_.back());
+    controls_.pop_back();
+    switches_.pop_back();
+    for (auto pos : ctx.breaks)
+        patch_jump(pos);
+}
+
 Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
     context_ = STATEMENT;
     std::visit(overloaded {
@@ -99,10 +248,10 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 emit_expression(*loop.condition);
                 exit_jump = emit_jump(F_JUMP_IF_FALSE);
             }
-            loops_.push_back({local_depth_, using_depth_, {}, {}});
+            controls_.push_back({true, local_depth_, using_depth_, {}, {}});
             emit_statement(*loop.body);
-            auto ctx = std::move(loops_.back());
-            loops_.pop_back();
+            auto ctx = std::move(controls_.back());
+            controls_.pop_back();
             for (auto pos: ctx.continues)
                 patch_jump(pos);
             if (loop.step && loop.step->node.index() != 0)
@@ -115,10 +264,10 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         },
         [&](const AST::PostTestedLoop& loop) {
             const auto top = position();
-            loops_.push_back({local_depth_, using_depth_, {}, {}});
+            controls_.push_back({true, local_depth_, using_depth_, {}, {}});
             emit_statement(*loop.body);
-            auto ctx = std::move(loops_.back());
-            loops_.pop_back();
+            auto ctx = std::move(controls_.back());
+            controls_.pop_back();
             for (auto pos: ctx.continues)
                 patch_jump(pos);
             emit_expression(*loop.condition);
@@ -128,23 +277,37 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
             for (auto pos: ctx.breaks)
                 patch_jump(pos);
         },
+        [&](const AST::Switch& switch_stmt) {
+            emit_switch(switch_stmt);
+        },
+        [&](const AST::SwitchLabel& label) {
+            if (switches_.empty())
+                throw std::runtime_error("Switch label outside switch");
+            auto it = switches_.back().labels.find(&stmt);
+            if (it == switches_.back().labels.end())
+                throw std::runtime_error("Switch labels must be directly in the switch body");
+            patch_jump(it->second);
+            emit_statement(*label.statement);
+        },
         [&](const AST::Break&) {
-            if (loops_.empty())
-                throw std::runtime_error("break statement outside of loop");
-            if (local_depth_ > loops_.back().local_depth)
-                emit(F_POP_N, local_depth_ - loops_.back().local_depth);
-            for (auto depth = using_depth_; depth > loops_.back().using_depth; --depth)
+            if (controls_.empty())
+                throw std::runtime_error("break statement outside of loop or switch");
+            if (local_depth_ > controls_.back().local_depth)
+                emit(F_POP_N, local_depth_ - controls_.back().local_depth);
+            for (auto depth = using_depth_; depth > controls_.back().using_depth; --depth)
                 emit(F_EXIT_USING);
-            loops_.back().breaks.push_back(emit_jump(F_JUMP));
+            controls_.back().breaks.push_back(emit_jump(F_JUMP));
         },
         [&](const AST::Continue&) {
-            if (loops_.empty())
+            auto loop = std::find_if(controls_.rbegin(), controls_.rend(),
+                [](const auto& context) { return context.is_loop; });
+            if (loop == controls_.rend())
                 throw std::runtime_error("continue statement outside of loop");
-            if (local_depth_ > loops_.back().local_depth)
-                emit(F_POP_N, local_depth_ - loops_.back().local_depth);
-            for (auto depth = using_depth_; depth > loops_.back().using_depth; --depth)
+            if (local_depth_ > loop->local_depth)
+                emit(F_POP_N, local_depth_ - loop->local_depth);
+            for (auto depth = using_depth_; depth > loop->using_depth; --depth)
                 emit(F_EXIT_USING);
-            loops_.back().continues.push_back(emit_jump(F_JUMP));
+            loop->continues.push_back(emit_jump(F_JUMP));
         },
         [&](const AST::Mount& mount) {
             for (const auto& declaration : std::get<AST::List>(mount.res_decl->node).elts) {

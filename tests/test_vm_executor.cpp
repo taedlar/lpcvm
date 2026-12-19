@@ -41,6 +41,40 @@ TEST(VMExecutorTest, ClonePackageRejectsMalformedBytecode) {
     }
 }
 
+TEST(VMExecutorTest, ScalarMatchHandlesObjectsAndZero) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto first = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto second = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    lpcvm::ObjectHandle expired;
+    {
+        auto temporary = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+        expired = lpcvm::ObjectHandle(temporary);
+    }
+    const lpcvm::ObjectHandle first_handle(first);
+    const lpcvm::ObjectHandle second_handle(second);
+    const uint8_t bytecode[] = {F_MATCH_SCALAR, 0, F_RETURN, 1};
+    struct TestCase { SValue lhs; SValue rhs; int32_t expected; };
+    for (const auto& test : std::vector<TestCase>{
+        {first_handle, first_handle, 1},
+        {first_handle, second_handle, 0},
+        {first_handle, int32_t{0}, 0},
+        {expired, int32_t{0}, 1},
+        {double{0}, expired, 1},
+        {expired, std::monostate{}, 1},
+        {expired, lpcvm::ObjectHandle{}, 1},
+        {first_handle, expired, 0}
+    }) {
+        lpcvm::Execution code(bytecode, sizeof(bytecode));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(test.lhs);
+        stack.push(test.rhs);
+        ASSERT_EQ(code.execute(control, stack, 2), 1);
+        ASSERT_EQ(stack.size(), 1u);
+        EXPECT_EQ(std::get<int32_t>(stack.top()), test.expected);
+    }
+}
+
 TEST(VMExecutorTest, ExecutionAndCopyRetainFabric) {
     auto fabric = std::make_shared<ManagedRuntime>();
     std::weak_ptr<ManagedRuntime> lifetime = fabric;
@@ -300,6 +334,11 @@ TEST(VMExecutorTest, ErrorsWithoutSourceLocationsAreWrapped) {
         {F_SWAP, 1},
         {F_COPY},
         {F_COPY, 0},
+        {F_MATCH_SCALAR},
+        {F_MATCH_SCALAR, 2},
+        {F_MATCH_SCALAR, 0},
+        {F_MATCH_SCALAR, 1},
+        {F_PUSH_N, 1, F_MATCH_SCALAR, 0},
         {F_ROTATE},
         {F_ROTATE, 0},
         {F_ROTATE, 2},
