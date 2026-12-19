@@ -57,6 +57,8 @@
     X(F_CALL_OTHER) \
     X(F_CLONE_PACKAGE) \
     X(F_MATCH_SCALAR) \
+    X(F_ITER_INIT) \
+    X(F_ITER_NEXT) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -84,6 +86,9 @@
 /// F_LOAD_INDEX: [container, index] -> [value] (0), or [container, index, value] (1).
 /// F_STORE_INDEX: [container, index, value] -> [value]; argument must be zero.
 /// F_AGGREGATE_MAPPING n consumes n key/value pairs in source order and pushes a mapping.
+/// F_ITER_INIT n initializes six frame-local slots starting at n: container, visited
+/// keys, cursor, removal generation, key, and value. F_ITER_NEXT n updates the key
+/// and value slots and pushes a boolean indicating whether an entry was found.
 /// F_SWAP exchanges the top two stack values; its argument must be zero.
 /// F_STORE_LOCAL_BUFFER copies the stack-top string into an LpcBuffer local, reusing it when unshared.
 /// F_STR_FINISH_LOCAL moves the accumulator into an LpcBuffer local and pushes the local's reference.

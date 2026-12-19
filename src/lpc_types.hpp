@@ -236,7 +236,11 @@ public:
     std::size_t size() const noexcept { return size_; }
     void clear() noexcept;
 
-    // Expose only mapped values; stored keys remain private. Missing keys return nullptr.
+    // The returned entry is invalidated by insertion, erasure, or clear.
+    const lpcvm::svalue_pair_t& entry_at(std::size_t index) const;
+    uint64_t removal_generation() const noexcept { return removal_generation_; }
+
+    // Stored keys are immutable. Missing keys return nullptr.
     // Inserting a new key may invalidate all returned pointers and references.
     lpcvm::svalue_t* find(const lpcvm::svalue_t& key) noexcept;
     const lpcvm::svalue_t* find(const lpcvm::svalue_t& key) const noexcept;
@@ -273,6 +277,7 @@ private:
     uint32_t capacity_ = 0; // allocated entry slots
     uint32_t erased_ = 0; // deleted buckets, reused by insertion or removed by rehashing
     uint32_t bucket_bits_ = 0; // number of bits used for the hash table buckets (2^bucket_bits_ = number of buckets)
+    uint64_t removal_generation_ = 0;
     std::variant<std::monostate, int8_t*, int16_t*, int32_t*> indices_; // hash table buckets for the mapping
     lpcvm::svalue_pair_t* entries_ = nullptr; // pointer to the mapping entries
 };

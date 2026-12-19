@@ -141,7 +141,7 @@
 %type <ASTNode> block_or_semicolon block
 %type <ASTNode> stmt_list stmt
 %type <ASTNode> local_decl_list var_list new_var loop_init opt_comma_expr
-%type <ASTNode> do_stmt for_stmt foreach_stmt if_stmt opt_else_stmt return_stmt while_stmt
+%type <ASTNode> do_stmt for_stmt foreach_stmt foreach_target foreach_targets if_stmt opt_else_stmt return_stmt while_stmt
 %type <ASTNode> switch_stmt label destruct_stmt
 %type <ASTNode> expr_or_block const_expr comma_expr lvalue expr0 expr4
 %type <ASTNode> aggregation expr_list assoc_list
@@ -881,21 +881,65 @@ foreach_begin
         {
             auto lpcc = yyget_extra(yyscanner);
             lpcc->current_scope = lpcc->current_scope->new_subscope(SymbolTable::ScopeType::LOOP, lpcc->next_local, lpcc->next_local_mount);
+            lpcc->next_local += 6; // collection, visited keys, cursor, generation, key and value
+        }
+    ;
+
+foreach_target
+    : lvalue
+    | typed_storage opt_star L_IDENTIFIER
+        {
+            auto lpcc = yyget_extra(yyscanner);
+            if (lpcc->current_scope->lookup($3))
+                throw parse_error("Variable already defined: " + $3, yyscanner);
+            auto signature = $1;
+            signature.value |= $2.value;
+            signature.b.is_local = 1;
+            auto entry = std::make_shared<SymbolTable::Entry>($3, signature);
+            entry->value = uint32_t{lpcc->next_local++};
+            lpcc->current_scope->emplace($3, entry);
+            ASSIGN_AST($$, @$, AST::Variable{std::move(entry)});
+        }
+    ;
+
+foreach_targets
+    : foreach_target
+        {
+            std::vector<ASTNode> targets;
+            targets.push_back(std::move($1));
+            ASSIGN_AST($$, @$, AST::List{std::move(targets)});
+        }
+    | foreach_target ',' foreach_target
+        {
+            std::vector<ASTNode> targets;
+            targets.push_back(std::move($1));
+            targets.push_back(std::move($3));
+            ASSIGN_AST($$, @$, AST::List{std::move(targets)});
         }
     ;
 
 foreach_stmt
-    : foreach_begin comma_expr[iter] L_IN expr4[collection] ')' stmt[body]
+    : foreach_begin foreach_targets[targets] L_IN comma_expr[collection] ')' stmt[body]
         {
             auto lpcc = yyget_extra(yyscanner);
-            lpcc->next_local = lpcc->current_scope->overlay_base();
+            const uint32_t base = lpcc->current_scope->overlay_base();
+            const uint32_t num_locals = lpcc->next_local - base;
+            lpcc->next_local = base;
             lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
             lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
-            ASSIGN_AST($$, @$, AST::IterativeLoop{
-                std::make_unique<ASTNode>(std::move($iter)),
+            auto& targets = std::get<AST::List>($targets.node).elts;
+            auto key = targets.size() == 2 ? std::make_unique<ASTNode>(std::move(targets[0])) : nullptr;
+            auto value = std::make_unique<ASTNode>(std::move(targets.back()));
+            ASTNode loop;
+            ASSIGN_AST(loop, @$, AST::IterativeLoop{
+                std::make_unique<AST::IterativeBindings>(AST::IterativeBindings{
+                    base, std::move(key), std::move(value)}),
                 std::make_unique<ASTNode>(std::move($collection)),
                 std::make_unique<ASTNode>(std::move($body))
             });
+            std::vector<ASTNode> stmts;
+            stmts.push_back(std::move(loop));
+            ASSIGN_AST($$, @$, AST::Block{num_locals, std::make_unique<ASTNode>(AST::List{std::move(stmts)}, source_location(@$, lpcc))});
         }
     ;
 

@@ -1249,6 +1249,91 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             VM_DISPATCH();
         }
 
+        VM_HANDLER(F_ITER_INIT) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing iteration slot");
+            oparg = (extended_arg << 8) | *pc++;
+            if (fp > stack.size() || oparg > stack.size() - fp ||
+                stack.size() - fp - oparg < 6)
+                throw std::runtime_error("Invalid iteration slots");
+            {
+                const auto base = fp + oparg;
+                const auto* array = std::get_if<LpcArrayRef>(&stack[base]);
+                const auto* mapping = std::get_if<LpcMappingRef>(&stack[base]);
+                if (array && *array) {
+                    stack.assign(base + 1, std::monostate{});
+                } else if (mapping && *mapping) {
+                    if (!fabric_)
+                        throw std::runtime_error("Mapping iteration requires a fabric");
+                    auto visited = fabric_->make_container<LpcMappingRef>(0);
+                    stack.assign(base + 1, visited);
+                } else {
+                    throw std::runtime_error("Iteration requires an array or mapping");
+                }
+                stack.assign(base + 2, uint64_t{0});
+                stack.assign(base + 3, uint64_t{0});
+                stack.assign(base + 4, std::monostate{});
+                stack.assign(base + 5, std::monostate{});
+            }
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_ITER_NEXT) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing iteration slot");
+            oparg = (extended_arg << 8) | *pc++;
+            if (fp > stack.size() || oparg > stack.size() - fp ||
+                stack.size() - fp - oparg < 6)
+                throw std::runtime_error("Invalid iteration slots");
+            {
+                const auto base = fp + oparg;
+                SValue key, value;
+                bool found = false;
+                if (const auto* ref = std::get_if<LpcArrayRef>(&stack[base]); ref && *ref) {
+                    const auto* cursor = std::get_if<uint64_t>(&stack[base + 2]);
+                    if (!cursor)
+                        throw std::runtime_error("Invalid array iteration state");
+                    if (*cursor < (*ref)->size()) {
+                        const auto index = static_cast<uint32_t>(*cursor);
+                        key = index == 0 ? SValue(int32_t{0}) : SValue(index);
+                        value = (**ref)[index].value;
+                        stack.assign(base + 2, *cursor + 1);
+                        found = true;
+                    }
+                } else if (const auto* ref = std::get_if<LpcMappingRef>(&stack[base]); ref && *ref) {
+                    const auto* visited = std::get_if<LpcMappingRef>(&stack[base + 1]);
+                    const auto* cursor = std::get_if<uint64_t>(&stack[base + 2]);
+                    const auto* generation = std::get_if<uint64_t>(&stack[base + 3]);
+                    if (!visited || !*visited || !cursor || !generation)
+                        throw std::runtime_error("Invalid mapping iteration state");
+                    const auto start = *generation == (*ref)->removal_generation() ? *cursor : 0;
+                    const auto current_generation = (*ref)->removal_generation();
+                    uint64_t next = start;
+                    for (std::size_t i = start; i < (*ref)->size(); ++i) {
+                        const auto& entry = (*ref)->entry_at(i);
+                        next = i + 1;
+                        if (!(*visited)->find({entry.first})) {
+                            key = entry.first;
+                            value = entry.second.value;
+                            (*visited)->find_or_insert({key});
+                            found = true;
+                            break;
+                        }
+                    }
+                    stack.assign(base + 2, next);
+                    stack.assign(base + 3, current_generation);
+                } else {
+                    throw std::runtime_error("Iteration requires an array or mapping");
+                }
+                if (found) {
+                    stack.assign(base + 4, key);
+                    stack.assign(base + 5, value);
+                }
+                stack.push(uint32_t{found ? 1u : 0u});
+            }
+            VM_DISPATCH();
+        }
+
         VM_LOOP_END()
         return 0;
 

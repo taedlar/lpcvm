@@ -26,6 +26,9 @@ public:
         signature.b.num_formal_params = 1;
         add_method("echo", signature, echo);
         add_method("drop", signature, drop);
+        add_method("grow_array", signature, grow_array);
+        add_method("shrink_array", signature, shrink_array);
+        add_method("mutate_mapping", signature, mutate_mapping);
         signature.b.is_vararg = 1;
         add_method("options", signature, options);
         finalize_methods();
@@ -46,6 +49,28 @@ private:
         stack->pop();
         stack->push(int32_t{handle.expired() ? 0 : 1});
         return 1;
+    }
+    static int grow_array(NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int) {
+        auto array = std::get<LpcArrayRef>(stack->top());
+        array->resize(4);
+        (*array)[2].value = int32_t{3};
+        (*array)[3].value = int32_t{4};
+        stack->pop();
+        return 0;
+    }
+    static int shrink_array(NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int) {
+        std::get<LpcArrayRef>(stack->top())->resize(3);
+        stack->pop();
+        return 0;
+    }
+    static int mutate_mapping(NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int) {
+        auto mapping = std::get<LpcMappingRef>(stack->top());
+        mapping->erase({int32_t{0}});
+        mapping->erase({uint32_t{1}});
+        mapping->find_or_insert({int32_t{0}}).value = int32_t{50};
+        mapping->find_or_insert({uint32_t{4}}).value = int32_t{5};
+        stack->pop();
+        return 0;
     }
     static int echo(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; }
     static int add(NativeModule*, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int n) {
@@ -172,6 +197,35 @@ protected:
         return stack.top();
     }
 };
+}
+
+TEST_F(NativeCallTest, ForeachTracksLiveContainerMutations) {
+    auto result = run(R"(
+        mount ("test" => Test);
+        int main() {
+            mixed a = ({1, 2});
+            mapping m = ([0: 1, 1: 2, 2: 3, 3: 4]);
+            int sum = 0;
+            using (Test) {
+                foreach (int v in a) {
+                    sum += v;
+                    if (v == 1) ::grow_array(a);
+                    if (v == 2) ::shrink_array(a);
+                }
+                foreach (int k, int v in m) {
+                    sum += v;
+                    if (k == 0) ::mutate_mapping(m);
+                }
+            }
+            return sum;
+        }
+    )");
+    std::visit([](const auto& value) {
+        if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+            EXPECT_EQ(value, 19);
+        else
+            ADD_FAILURE() << "Expected numeric result";
+    }, result);
 }
 
 TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {
@@ -648,7 +702,7 @@ TEST_F(NativeCallTest, ImportedMethodsRetainSourceAndRelayAcrossFabricsAndImport
 TEST_F(NativeCallTest, ExportsSignaturesAndRejectsInvalidImports) {
     auto source = lpcvm::create_shared<TestModule>(fabric, "source", 42);
     const auto exported = source->export_methods();
-    ASSERT_EQ(exported.size(), 8u);
+    ASSERT_EQ(exported.size(), 11u);
     const auto add = std::find_if(exported.begin(), exported.end(), [](const auto& entry) {
         return entry.name->view() == "add";
     });
