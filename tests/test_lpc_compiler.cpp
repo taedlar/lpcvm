@@ -1997,6 +1997,45 @@ TEST(LpcCatchTest, SuccessfulExpressionsAndBlocksProduceZero) {
     }
 }
 
+TEST(LpcCatchTest, BlockLocalsAndJumpsPreservePendingOperands) {
+    for (const auto* body : {
+        "return 10 + catch { int x = 7; };",
+        "return 10 + catch { while (1) { 20 + catch { break; }; } };",
+        "int i = 0; return 10 + catch { while (i++ < 8) { 20 + catch { continue; }; } };",
+        "return 10 + catch { switch (1) { case 1: 20 + catch { break; }; } };",
+        "return first(10, catch { int x = 7; int y = x + 1; });",
+        "return (({10, catch { int x = 7; 1 / 0; }}))[0];",
+        "mixed a = ({0}); a[catch { int x = 7; }] = 10; return a[0];",
+        "return (([1: 10, 2: catch { int x = 7; }]))[1];",
+        "catch { int x = 7; }; int later; return later ? 1 : 10;",
+        "return 10 + catch { for (int i = 0; i < 3; i++) { 20 + catch { continue; }; } };",
+        "int i = 0; return 10 + catch { while (i++ < 1) int x = 7; };",
+        "return 10 + catch { string s = \"a\"; s = s + \"b\"; };",
+        "int n = 0; return 4 + catch { foreach (int v in ({1, 2, 3})) n += v; } + n;",
+        "int n = 1; int r = 3 + catch { int x = 6; n += x; }; return r + n;",
+        "return 10 + catch { while (1) { first(3, catch { int x = 7; 20 + catch { break; }; }); } };"
+    }) {
+        SCOPED_TRACE(body);
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(std::string("int first(int a, mixed b) { return a; } int run() { ")
+            + body + " }")) << compiler.messages().back().text;
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        lpcvm::Execution entry(std::make_shared<ManagedRuntime>());
+        ASSERT_TRUE(program->lookup_method("run", &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        ASSERT_EQ(entry.execute(control, stack), 1);
+        ASSERT_EQ(stack.size(), 1u);
+        std::visit([](const auto& value) {
+            if constexpr (std::is_integral_v<std::decay_t<decltype(value)>>)
+                EXPECT_EQ(value, 10);
+            else
+                ADD_FAILURE() << "Expected an integer result";
+        }, stack.top());
+    }
+}
+
 TEST(LpcCatchTest, CatchesNestedFailureAndPreservesCallerStack) {
     LpcCompiler compiler;
     ASSERT_TRUE(compiler.parse(R"(

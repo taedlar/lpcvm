@@ -38,14 +38,14 @@ namespace lpcvm {
     private:
         std::vector<uint8_t>& bytecode_;
         ObjectClass* prog_;
-        enum Context {
-            STATEMENT,
-            EXPRESSION
-        } context_;
+        struct LocalScope {
+            uint32_t local_base; // first lexical index assigned by the parser
+            uint32_t stack_base; // corresponding slot relative to fp
+        };
 
         struct ControlContext {
             bool is_loop;
-            std::size_t local_depth; // number of block locals allocated when entering the construct
+            uint32_t stack_depth; // slots to preserve on break/continue
             std::size_t using_depth; // active using contexts that survive break/continue
             std::size_t catch_depth;
             std::vector<std::size_t> breaks;
@@ -56,7 +56,8 @@ namespace lpcvm {
         };
         std::vector<ControlContext> controls_;
         std::vector<SwitchContext> switches_;
-        std::size_t local_depth_ = 0; // number of block locals currently allocated
+        std::vector<LocalScope> local_scopes_;
+        uint32_t stack_depth_ = 0; // arguments, locals and operands below the current expression
         std::size_t using_depth_ = 0; // runtime mount and object contexts
         std::size_t catch_depth_ = 0;
         std::vector<std::shared_ptr<SymbolTable::Entry>> using_contexts_; // null entries denote object contexts
@@ -65,7 +66,12 @@ namespace lpcvm {
         std::function<uint32_t(std::string_view, std::string_view)> bind_method_;
 
         void grow_bytecode(std::size_t length);
-        void emit_static_call(uint32_t index, const AST::List& args);
+        void enter_locals(const AST::Block& block, uint32_t parameters = 0);
+        void leave_locals(const AST::Block& block, uint32_t parameters = 0);
+        uint32_t local_slot(uint32_t index) const;
+        void emit_operand(const ASTNode& expr, std::size_t pending);
+        void emit_call(Opcode op, const AST::List& args, const ASTNode& expr);
+        std::size_t emit_control_jump(const ControlContext& target);
         void emit_string_terms(const std::vector<const ASTNode*>& terms, const ASTNode& expr);
         void emit_switch(const AST::Switch& switch_stmt);
         void set_source_location(const ASTNode& expr) {
@@ -86,7 +92,7 @@ namespace lpcvm {
                 CodeGenerationOptions options = {},
                 std::function<void(ConstPool::IndexType)> import_native_method = {},
                 std::function<uint32_t(std::string_view, std::string_view)> bind_method = {})
-                : bytecode_(bytecode), prog_(prog), context_(STATEMENT),
+                : bytecode_(bytecode), prog_(prog),
                     options_(options), import_native_method_(std::move(import_native_method)),
                     bind_method_(std::move(bind_method)) {}
 

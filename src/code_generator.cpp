@@ -98,10 +98,58 @@ void Bytecode::emit_string_terms(const std::vector<const ASTNode*>& terms, const
     }
 }
 
+void Bytecode::enter_locals(const AST::Block& block, uint32_t parameters) {
+    if (block.num_locals > UINT32_MAX - stack_depth_)
+        throw std::length_error("Stack frame too large");
+    if (block.num_locals)
+        local_scopes_.push_back({block.local_base, stack_depth_});
+    if (block.num_locals > parameters)
+        emit(F_PUSH_N, block.num_locals - parameters);
+    stack_depth_ += block.num_locals;
+}
+
+void Bytecode::leave_locals(const AST::Block& block, uint32_t parameters) {
+    if (block.num_locals > parameters)
+        emit(F_POP_N, block.num_locals - parameters);
+    if (block.num_locals)
+        local_scopes_.pop_back();
+    stack_depth_ -= block.num_locals;
+}
+
+uint32_t Bytecode::local_slot(uint32_t index) const {
+    // A nested scope can reuse indices of declarations later in its parent.
+    for (auto scope = local_scopes_.rbegin(); scope != local_scopes_.rend(); ++scope) {
+        if (index >= scope->local_base)
+            return scope->stack_base + (index - scope->local_base);
+    }
+    return index;
+}
+
+// Earlier operands remain live while this operand runs, including inside catch blocks.
+void Bytecode::emit_operand(const ASTNode& expr, std::size_t pending) {
+    if (pending > UINT32_MAX - stack_depth_)
+        throw std::length_error("Stack frame too large");
+    stack_depth_ += pending;
+    emit_expression(expr);
+    stack_depth_ -= pending;
+}
+
+std::size_t Bytecode::emit_control_jump(const ControlContext& target) {
+    for (auto depth = catch_depth_; depth > target.catch_depth; --depth)
+        emit(F_CATCH_END);
+    if (stack_depth_ > target.stack_depth)
+        emit(F_POP_N, stack_depth_ - target.stack_depth);
+    for (auto depth = using_depth_; depth > target.using_depth; --depth)
+        emit(F_EXIT_USING);
+    return emit_jump(F_JUMP);
+}
+
 void Bytecode::emit_variable_load(const AST::Variable& var) {
     if (!var.entry || !var.entry->value || !std::holds_alternative<uint32_t>(*var.entry->value))
         throw std::runtime_error("Variable has no storage index");
-    emit(var.entry->signature.b.is_local ? F_LOAD_LOCAL : F_LOAD_GLOBAL, std::get<uint32_t>(*var.entry->value));
+    const auto index = std::get<uint32_t>(*var.entry->value);
+    const bool local = var.entry->signature.b.is_local;
+    emit(local ? F_LOAD_LOCAL : F_LOAD_GLOBAL, local ? local_slot(index) : index);
 }
 
 void Bytecode::emit_variable_store(const AST::Variable& var) {
@@ -110,7 +158,8 @@ void Bytecode::emit_variable_store(const AST::Variable& var) {
     const bool local = var.entry->signature.b.is_local;
     const auto op = !local ? F_STORE_GLOBAL :
         options_.use_local_string_buffer && is_scalar_string(var) ? F_STORE_LOCAL_BUFFER : F_STORE_LOCAL;
-    emit(op, std::get<uint32_t>(*var.entry->value));
+    const auto index = std::get<uint32_t>(*var.entry->value);
+    emit(op, local ? local_slot(index) : index);
 }
 
 void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
@@ -175,16 +224,15 @@ void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
     emit_expression(*switch_stmt.condition);
     set_source_location(*switch_stmt.condition);
     emit(F_MATCH_SCALAR, 1);
-    controls_.push_back({false, local_depth_, using_depth_, catch_depth_, {}, {}});
+    controls_.push_back({false, stack_depth_, using_depth_, catch_depth_, {}, {}});
     switches_.push_back({});
 
     const auto num_locals = block ? block->num_locals : 0;
     if (num_locals) {
         if (num_locals == UINT32_MAX)
             throw std::length_error("Too many switch locals");
-        emit(F_PUSH_N, num_locals);
+        enter_locals(*block);
         emit(F_ROTATE, num_locals + 1);
-        local_depth_ += num_locals;
     }
 
     for (const auto* node : cases) {
@@ -212,10 +260,8 @@ void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
     }
     if (!default_label)
         patch_jump(no_match);
-    if (num_locals) {
-        emit(F_POP_N, num_locals);
-        local_depth_ -= num_locals;
-    }
+    if (num_locals)
+        leave_locals(*block);
     auto ctx = std::move(controls_.back());
     controls_.pop_back();
     switches_.pop_back();
@@ -224,7 +270,6 @@ void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
 }
 
 Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
-    context_ = STATEMENT;
     std::visit(overloaded {
         [&](const AST::Block& block) {
             emit_block(block);
@@ -251,7 +296,7 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 emit_expression(*loop.condition);
                 exit_jump = emit_jump(F_JUMP_IF_FALSE);
             }
-            controls_.push_back({true, local_depth_, using_depth_, catch_depth_, {}, {}});
+            controls_.push_back({true, stack_depth_, using_depth_, catch_depth_, {}, {}});
             emit_statement(*loop.body);
             auto ctx = std::move(controls_.back());
             controls_.pop_back();
@@ -267,7 +312,7 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         },
         [&](const AST::PostTestedLoop& loop) {
             const auto top = position();
-            controls_.push_back({true, local_depth_, using_depth_, catch_depth_, {}, {}});
+            controls_.push_back({true, stack_depth_, using_depth_, catch_depth_, {}, {}});
             emit_statement(*loop.body);
             auto ctx = std::move(controls_.back());
             controls_.pop_back();
@@ -285,20 +330,21 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 throw std::runtime_error("Invalid foreach AST");
             const auto& bindings = *loop.bindings;
             emit_expression(*loop.collection);
-            emit(F_STORE_LOCAL, bindings.state_slot);
+            const auto state_slot = local_slot(bindings.state_slot);
+            emit(F_STORE_LOCAL, state_slot);
             emit(F_POP_N, 1);
             set_source_location(stmt);
-            emit(F_ITER_INIT, bindings.state_slot);
+            emit(F_ITER_INIT, state_slot);
             const auto top = position();
-            emit(F_ITER_NEXT, bindings.state_slot);
+            emit(F_ITER_NEXT, state_slot);
             const auto exit_jump = emit_jump(F_JUMP_IF_FALSE);
             const auto store_target = [&](const ASTNode& target, uint32_t slot) {
                 emit(F_LOAD_LOCAL, slot);
                 if (const auto* var = std::get_if<AST::Variable>(&target.node)) {
                     emit_variable_store(*var);
                 } else if (const auto* index = std::get_if<AST::Index>(&target.node)) {
-                    emit_expression(*index->container);
-                    emit_expression(*index->index);
+                    emit_operand(*index->container, 1);
+                    emit_operand(*index->index, 2);
                     emit(F_ROTATE, 3);
                     emit(F_STORE_INDEX);
                 } else {
@@ -307,9 +353,9 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 emit(F_POP_N, 1);
             };
             if (bindings.key)
-                store_target(*bindings.key, bindings.state_slot + 4);
-            store_target(*bindings.value, bindings.state_slot + 5);
-            controls_.push_back({true, local_depth_, using_depth_, catch_depth_, {}, {}});
+                store_target(*bindings.key, state_slot + 4);
+            store_target(*bindings.value, state_slot + 5);
+            controls_.push_back({true, stack_depth_, using_depth_, catch_depth_, {}, {}});
             emit_statement(*loop.body);
             auto ctx = std::move(controls_.back());
             controls_.pop_back();
@@ -335,26 +381,15 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         [&](const AST::Break&) {
             if (controls_.empty())
                 throw std::runtime_error("break statement outside of loop or switch");
-            for (auto depth = catch_depth_; depth > controls_.back().catch_depth; --depth)
-                emit(F_CATCH_END);
-            if (local_depth_ > controls_.back().local_depth)
-                emit(F_POP_N, local_depth_ - controls_.back().local_depth);
-            for (auto depth = using_depth_; depth > controls_.back().using_depth; --depth)
-                emit(F_EXIT_USING);
-            controls_.back().breaks.push_back(emit_jump(F_JUMP));
+            auto& target = controls_.back();
+            target.breaks.push_back(emit_control_jump(target));
         },
         [&](const AST::Continue&) {
             auto loop = std::find_if(controls_.rbegin(), controls_.rend(),
                 [](const auto& context) { return context.is_loop; });
             if (loop == controls_.rend())
                 throw std::runtime_error("continue statement outside of loop");
-            for (auto depth = catch_depth_; depth > loop->catch_depth; --depth)
-                emit(F_CATCH_END);
-            if (local_depth_ > loop->local_depth)
-                emit(F_POP_N, local_depth_ - loop->local_depth);
-            for (auto depth = using_depth_; depth > loop->using_depth; --depth)
-                emit(F_EXIT_USING);
-            loop->continues.push_back(emit_jump(F_JUMP));
+            loop->continues.push_back(emit_control_jump(*loop));
         },
         [&](const AST::Mount& mount) {
             for (const auto& declaration : std::get<AST::List>(mount.res_decl->node).elts) {
@@ -420,7 +455,6 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
 }
 
 Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
-    context_ = EXPRESSION;
     set_source_location(expr);
     std::visit(overloaded {
         [&](const AST::Catch& clause) {
@@ -460,20 +494,20 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             emit(F_PUSH_SELF);
         },
         [&](const AST::MappingLiteral& mapping) {
-            for (const auto& element : mapping.elts)
-                emit_expression(element);
+            for (std::size_t i = 0; i < mapping.elts.size(); ++i)
+                emit_operand(mapping.elts[i], i);
             set_source_location(expr);
             emit(F_AGGREGATE_MAPPING, mapping.elts.size() / 2);
         },
         [&](const AST::ArrayLiteral& array) {
-            for (const auto& element : array.elts)
-                emit_expression(element);
+            for (std::size_t i = 0; i < array.elts.size(); ++i)
+                emit_operand(array.elts[i], i);
             set_source_location(expr);
             emit(F_AGGREGATE_ARRAY, array.elts.size());
         },
         [&](const AST::Index& index) {
             emit_expression(*index.container);
-            emit_expression(*index.index);
+            emit_operand(*index.index, 1);
             set_source_location(expr);
             emit(F_LOAD_INDEX);
         },
@@ -485,7 +519,7 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                 const auto* var = std::get_if<AST::Variable>(&operand.node);
                 if (const auto* index = std::get_if<AST::Index>(&operand.node)) {
                     emit_expression(*index->container);
-                    emit_expression(*index->index);
+                    emit_operand(*index->index, 1);
                     set_source_location(expr);
                     emit(F_LOAD_INDEX, 1);
                     if (!prefix) {
@@ -535,7 +569,7 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                     } else {
                         emit_string_terms(terms, expr);
                     }
-                    emit(F_STR_FINISH_LOCAL, std::get<uint32_t>(*var->entry->value));
+                    emit(F_STR_FINISH_LOCAL, local_slot(std::get<uint32_t>(*var->entry->value)));
                     return;
                 }
             }
@@ -556,8 +590,8 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             }
             emit_expression(*assign.rhs);
             if (index) {
-                emit_expression(*index->container);
-                emit_expression(*index->index);
+                emit_operand(*index->container, 1);
+                emit_operand(*index->index, 2);
                 set_source_location(expr);
                 if (binary_arg >= 0) {
                     emit(F_LOAD_INDEX, 1);
@@ -620,7 +654,7 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                 return;
             }
             emit_expression(*bin_op.lhs);
-            emit_expression(*bin_op.rhs);
+            emit_operand(*bin_op.rhs, 1);
             set_source_location(expr);
             emit(F_BINARY_OP, bin_op.arg);
         },
@@ -645,17 +679,18 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                 emit(F_LOAD_USING);
             }
             emit(F_CONST_STR, acquisition->res_name_idx);
-            for (const auto& arg : args->elts) {
-                if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
-                    emit(F_CONST_STR, keyword->idx);
-                    emit_expression(*keyword->value);
-                } else {
-                    emit(F_PUSH_N, 1);
-                    emit_expression(arg);
-                }
-            }
             if (args->elts.size() > UINT32_MAX)
                 throw std::length_error("Too many object initializers");
+            std::size_t pending = 2; // package and member
+            for (const auto& arg : args->elts) {
+                const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node);
+                if (keyword)
+                    emit(F_CONST_STR, keyword->idx);
+                else
+                    emit(F_PUSH_N, 1);
+                emit_operand(keyword ? *keyword->value : arg, pending + 1);
+                pending += 2;
+            }
             set_source_location(expr);
             emit(F_CLONE_PACKAGE, static_cast<uint32_t>(args->elts.size()));
         },
@@ -672,7 +707,8 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                     const auto name = prog_->const_pool()->fetch_string(acquisition.res_name_idx);
                     const auto index = bind_method_(name->view(), using_contexts_.back()->name);
                     set_source_location(expr);
-                    emit_static_call(index, std::get<AST::List>(call.arguments->node));
+                    emit(F_PUSH_FUNC, index);
+                    emit_call(F_CALL, std::get<AST::List>(call.arguments->node), expr);
                     return;
                 }
                 if (acquisition.context == AST::ResourceAcquire::Context::MODULE && !using_contexts_.empty()) {
@@ -697,42 +733,13 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                      std::get<uint32_t>(*entry->value));
             }
             emit(F_CONST_STR, acquisition.res_name_idx);
-            const auto& args = std::get<AST::List>(call.arguments->node).elts;
-            std::size_t keywords = 0;
-            for (const auto& arg : args) {
-                if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
-                    emit(F_CONST_STR, keyword->idx);
-                    emit_expression(*keyword->value);
-                    ++keywords;
-                } else {
-                    emit_expression(arg);
-                }
-            }
-            if (keywords)
-                emit(F_AGGREGATE_MAPPING, keywords);
-            set_source_location(expr);
-            emit(acquisition.context == AST::ResourceAcquire::Context::OBJECT ? F_CALL_OTHER : F_CALL_MODULE, (args.size() - keywords + (keywords != 0) + 2) |
-                (keywords ? oparg::CALL_KEYWORDS : 0));
+            emit_call(acquisition.context == AST::ResourceAcquire::Context::OBJECT ? F_CALL_OTHER : F_CALL_MODULE,
+                      std::get<AST::List>(call.arguments->node), expr);
         },
         [&](const AST::CallOther& call) {
             emit_expression(*call.object);
             emit(F_CONST_STR, call.method_name_idx);
-            const auto& args = std::get<AST::List>(call.arguments->node).elts;
-            std::size_t keywords = 0;
-            for (const auto& arg : args) {
-                if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
-                    emit(F_CONST_STR, keyword->idx);
-                    emit_expression(*keyword->value);
-                    ++keywords;
-                } else {
-                    emit_expression(arg);
-                }
-            }
-            if (keywords)
-                emit(F_AGGREGATE_MAPPING, keywords);
-            set_source_location(expr);
-            emit(F_CALL_OTHER, (args.size() - keywords + 2 + (keywords != 0)) |
-                (keywords ? oparg::CALL_KEYWORDS : 0));
+            emit_call(F_CALL_OTHER, std::get<AST::List>(call.arguments->node), expr);
         },
         [&](const AST::FunctionCall& func_call) {
             const auto& entry = func_call.entry;
@@ -741,7 +748,8 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             auto func_idx = bind_method_ ? bind_method_(entry->name, alias)
                 : std::get<uint32_t>(*entry->value);
             set_source_location(expr);
-            emit_static_call(func_idx, std::get<AST::List>(func_call.arguments->node));
+            emit(F_PUSH_FUNC, func_idx);
+            emit_call(F_CALL, std::get<AST::List>(func_call.arguments->node), expr);
         },
         [&](auto&) {
             // Handle other expression types
@@ -750,52 +758,42 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
     return *this;
 }
 
-void Bytecode::emit_static_call(uint32_t index, const AST::List& args) {
-    emit(F_PUSH_FUNC, index);
+void Bytecode::emit_call(Opcode op, const AST::List& args, const ASTNode& expr) {
+    std::size_t pending = op == F_CALL ? 1 : 2; // function index or receiver and method
     std::size_t keywords = 0;
     for (const auto& arg : args.elts) {
-        if (const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node)) {
+        const auto* keyword = std::get_if<AST::KeywordArgument>(&arg.node);
+        if (keyword) {
             emit(F_CONST_STR, keyword->idx);
-            emit_expression(*keyword->value);
+            ++pending;
             ++keywords;
-        } else {
-            emit_expression(arg);
         }
+        emit_operand(keyword ? *keyword->value : arg, pending);
+        ++pending;
     }
-    if (keywords)
+    if (keywords) {
         emit(F_AGGREGATE_MAPPING, keywords);
-    // stack: [func_index, positional arguments..., optional keyword mapping]
-    emit(F_CALL, (args.elts.size() - keywords + 1 + (keywords != 0)) |
-        (keywords ? oparg::CALL_KEYWORDS : 0));
+        pending = pending - 2 * keywords + 1;
+    }
+    if (pending >= oparg::CALL_KEYWORDS)
+        throw std::length_error("Too many call arguments");
+    set_source_location(expr);
+    emit(op, pending | (keywords ? oparg::CALL_KEYWORDS : 0));
 }
 
 Bytecode& Bytecode::emit_block(const AST::Block& block, std::optional<std::size_t> num_formal_params, bool vararg) {
     if (!block.stmts || !std::holds_alternative<AST::List>(block.stmts->node))
         return *this;
 
-    // when entering the block, allocate space for local variables (excluding formal parameters)
-    uint32_t num_locals = block.num_locals;
-    if (num_formal_params && *num_formal_params > num_locals)
+    const auto parameters = num_formal_params.value_or(0);
+    if (parameters > block.num_locals)
         throw std::runtime_error("Number of formal parameters exceeds number of local variables");
-    if (num_formal_params) {
-        emit(F_ADJUST_ARGS, static_cast<uint32_t>(*num_formal_params) |
-            (vararg ? oparg::ARGS_VARARG : 0));
-        num_locals -= *num_formal_params;
-    }
-    if (num_locals > 0)
-        emit(F_PUSH_N, num_locals);
-    local_depth_ += num_locals;
+    if (num_formal_params)
+        emit(F_ADJUST_ARGS, static_cast<uint32_t>(parameters) | (vararg ? oparg::ARGS_VARARG : 0));
 
-    // emit code for each statement in the block
-    auto& stmts = std::get<AST::List>(block.stmts->node).elts;
-    for(auto& stmt: stmts)
+    enter_locals(block, parameters);
+    for (const auto& stmt : std::get<AST::List>(block.stmts->node).elts)
         emit_statement(stmt);
-
-    // when exiting the block, deallocate space for local variables (excluding formal parameters)
-    // TODO: back patch for jump instructions that may need to skip over the local variable deallocation.
-    if (num_locals > 0) {
-        emit(F_POP_N, num_locals);
-        local_depth_ -= num_locals;
-    }
+    leave_locals(block, parameters);
     return *this;
 }

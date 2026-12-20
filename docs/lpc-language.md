@@ -550,6 +550,13 @@ A visitor-pattern [bytecode generator](../src/code_generator.cpp) traverses the
 AST and emits VM bytecode. See [vm-architecture.md](vm-architecture.md) for the
 execution model and bytecode architecture.
 
+The parser assigns lexical indices to locals. The compiler maps each block's
+first index to the next free frame slot, above any operands already on the
+stack. For example, in `10 + catch { int x = 7; }`, the left operand stays
+below `x`. A loop or switch records its entry depth. A `break` or `continue`
+discards locals and unfinished expression operands above the target depth,
+preserving operands that were live when the construct began.
+
 `LpcCompiler::generate_code()` enables accumulator lowering by default
 for addition chains made entirely of string literals and statically declared
 scalar string variables. Parenthesized string chains are flattened in operand
