@@ -98,6 +98,65 @@ static SValue container_value(const lpcvm::DataStack& stack, std::size_t slot,
     return value;
 }
 
+// Both LPC catch and the master receive diagnostics from the failing instruction.
+static LpcMappingRef exception_mapping(ManagedRuntime& fabric, const ObjectClass* prog,
+        const uint8_t* instruction_pc, lpcvm::ObjectRef* party = nullptr) {
+    std::string message;
+    std::optional<ObjectClass::SourceLocation> location;
+    try {
+        throw;
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& error) {
+        message = error.what();
+        // A nested execution (e.g. a master hook) already identified the failing instruction.
+        if (const auto* context = dynamic_cast<const lpcvm::ExceptionContext*>(&error)) {
+            location = context->source_location();
+            if (party) *party = context->party();
+        }
+    } catch (...) {
+        message = "Unknown exception";
+    }
+    // Capture diagnostics at the failing instruction, before restoring the caller.
+    if (!location && prog)
+        location = prog->lookup_source_location(instruction_pc);
+    auto mapping = fabric.make_container<LpcMappingRef>(5);
+    const auto put_string = [&](std::string_view key, std::string_view value) {
+        mapping->find_or_insert({fabric.make_shared_string(key)}).value =
+            fabric.make_shared_string(value);
+    };
+    const auto put_int = [&](std::string_view key, int value) {
+        mapping->find_or_insert({fabric.make_shared_string(key)}).value = int32_t{value};
+    };
+    put_string("message", message);
+    put_string("file", location ? location->file_name : "<unknown-file>");
+    put_string("function", location ? location->func_name : "");
+    put_int("line", location ? location->lineno : 0);
+    put_int("column", location ? location->column : 0);
+    return mapping;
+}
+
+[[noreturn]] static void rethrow_with_context(const ObjectClass* prog, const uint8_t* instruction_pc,
+        const lpcvm::ObjectRef& party) {
+    try {
+        throw;
+    } catch (const lpcvm::ExceptionContext&) {
+        throw;
+    } catch (const std::overflow_error& error) {
+        throw lpcvm::Exception(error, prog, instruction_pc, party);
+    } catch (const std::runtime_error& error) {
+        throw lpcvm::Exception(error, prog, instruction_pc, party);
+    } catch (const std::length_error& error) {
+        throw lpcvm::Exception(error, prog, instruction_pc, party);
+    } catch (const std::out_of_range& error) {
+        throw lpcvm::Exception(error, prog, instruction_pc, party);
+    } catch (const std::invalid_argument& error) {
+        throw lpcvm::Exception(error, prog, instruction_pc, party);
+    } catch (const std::bad_variant_access& error) {
+        throw lpcvm::Exception(error, prog, instruction_pc, party);
+    }
+}
+
 lpcvm::Execution& lpcvm::Execution::as_with(ObjectState* self, std::size_t vbp, std::size_t mbp) {
     self_ = self;
     var0_ = vbp;
@@ -126,6 +185,13 @@ int lpcvm::Execution::execute(ReturnStack& control, DataStack& stack, std::size_
 
 int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std::size_t num_args,
                                bool has_keywords) {
+    // Policy hooks can re-enter on separate stacks while an outer LPC catch is active.
+    static thread_local unsigned depth = 0;
+    struct ExecutionScope {
+        ExecutionScope() { ++depth; }
+        ~ExecutionScope() { --depth; }
+    } scope;
+
     // Keep the opcode address separate from pc, which advances over operands and jumps.
     const uint8_t* instruction_pc = start_;
     try {
@@ -1389,43 +1455,14 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
         } catch (...) {
             if (catches.empty())
                 throw;
-            std::string message;
-            std::optional<ObjectClass::SourceLocation> location;
-            try {
-                throw;
-            } catch (const std::bad_alloc&) {
-                throw;
-            } catch (const std::exception& error) {
-                message = error.what();
-                // A nested execution (e.g. a master hook) already identified the failing instruction.
-                if (const auto* context = dynamic_cast<const ExceptionContext*>(&error))
-                    location = context->source_location();
-            } catch (...) {
-                message = "Unknown exception";
-            }
             auto frame = std::move(catches.back());
             catches.pop_back();
             if (stack.size() < frame.stack_size || control.size() < frame.control_size)
                 throw;
-            // Capture diagnostics at the failing instruction, before restoring the caller.
-            if (!location && prog_)
-                location = prog_->lookup_source_location(instruction_pc);
             auto result_fabric = frame.binding.fabric_;
             if (!result_fabric)
                 result_fabric = std::make_shared<ManagedRuntime>();
-            auto mapping = result_fabric->make_container<LpcMappingRef>(5);
-            const auto put_string = [&](std::string_view key, std::string_view value) {
-                mapping->find_or_insert({result_fabric->make_shared_string(key)}).value =
-                    result_fabric->make_shared_string(value);
-            };
-            const auto put_int = [&](std::string_view key, int value) {
-                mapping->find_or_insert({result_fabric->make_shared_string(key)}).value = int32_t{value};
-            };
-            put_string("message", message);
-            put_string("file", location ? location->file_name : "<unknown-file>");
-            put_string("function", location ? location->func_name : "");
-            put_int("line", location ? location->lineno : 0);
-            put_int("column", location ? location->column : 0);
+            auto mapping = exception_mapping(*result_fabric, prog_, instruction_pc);
             stack.pop_n(stack.size() - frame.stack_size);
             while (control.size() > frame.control_size)
                 control.pop();
@@ -1444,20 +1481,19 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
         }
         }
 
-    } catch (const ExceptionContext&) {
+    } catch (const std::bad_alloc&) {
         throw;
-    } catch (const std::overflow_error& error) {
-        throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
-    } catch (const std::runtime_error& error) {
-        throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
-    } catch (const std::length_error& error) {
-        throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
-    } catch (const std::out_of_range& error) {
-        throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
-    } catch (const std::invalid_argument& error) {
-        throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
-    } catch (const std::bad_variant_access& error) {
-        throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
+    } catch (...) {
+        if (depth == 1 && fabric_ && fabric_->get_master()) {
+            try {
+                auto party = obj_ref_;
+                auto error = exception_mapping(*fabric_, prog_, instruction_pc, &party);
+                apply_uncaught_exception(*fabric_, error, party);
+            } catch (...) {
+                // Diagnostic allocation can fail. Preserve the original failure.
+            }
+        }
+        rethrow_with_context(prog_, instruction_pc, obj_ref_);
     }
 
 #undef VM_LOOP_START

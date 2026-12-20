@@ -68,4 +68,22 @@ int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view na
     return object ? LPCVM_APPLY_SUCCESS : LPCVM_APPLY_RESOURCE_NOT_FOUND;
 }
 
+void apply_uncaught_exception(ManagedRuntime& sb, const LpcMappingRef& error,
+        ObjectRef party) noexcept {
+    try {
+        const auto master = sb.get_master();
+        if (!master) return;
+        const auto policy_fabric = master->retain_fabric();
+        if (!policy_fabric) return;
+        const auto method = policy_fabric->make_shared_string("uncaught_exception");
+        DataStack stack;
+        ReturnStack control;
+        stack.push(error);
+        stack.push(ObjectHandle(party));
+        master->call_method(&*method, &stack, &control, 2);
+    } catch (...) {
+        // A failing reporter must not replace the original exception.
+    }
+}
+
 } // namespace lpcvm
