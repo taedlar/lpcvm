@@ -1966,3 +1966,154 @@ TEST_F(InheritanceTest, QualifiedCallReferencesAreNotExportedToChildren) {
     ASSERT_TRUE(invalid.parse("inherit \"B\"; int bad() { return f(); }"));
     EXPECT_EQ(invalid.generate_code(), nullptr);
 }
+
+TEST(LpcCatchTest, SuccessfulExpressionsAndBlocksProduceZero) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int expression() { int x = 1; return (catch (x = 9)) + x; }
+        int block() { int x = 1; int result = catch { x = 7; }; return result + x; }
+        int nested() { return catch (catch (42)); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    for (const auto& [name, expected] : {std::pair{"expression", 9}, {"block", 7}, {"nested", 0}}) {
+        SCOPED_TRACE(name);
+        lpcvm::Execution entry;
+        ASSERT_TRUE(program->lookup_method(name, &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{123});
+        ASSERT_EQ(entry.execute(control, stack), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 123);
+        if (expected == 0) {
+            ASSERT_TRUE(std::holds_alternative<int32_t>(stack[1]));
+            EXPECT_EQ(std::get<int32_t>(stack[1]), 0);
+        } else {
+            ASSERT_TRUE(std::holds_alternative<int64_t>(stack[1]));
+            EXPECT_EQ(std::get<int64_t>(stack[1]), expected);
+        }
+        EXPECT_TRUE(control.empty());
+    }
+}
+
+TEST(LpcCatchTest, CatchesNestedFailureAndPreservesCallerStack) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int fail() { return 1 / 0; }
+        mixed entry(int x) { if (x) return catch (fail()); return 42; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto fabric = std::make_shared<ManagedRuntime>();
+    lpcvm::Execution entry(fabric);
+    ASSERT_TRUE(program->lookup_method("entry", &entry));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    stack.push(int32_t{123});
+    stack.push(int32_t{1});
+    ASSERT_EQ(entry.execute(control, stack, 1), 1);
+    ASSERT_EQ(stack.size(), 2u);
+    EXPECT_EQ(std::get<int32_t>(stack[0]), 123);
+    ASSERT_TRUE(std::holds_alternative<LpcMappingRef>(stack.top()));
+    auto mapping = std::get<LpcMappingRef>(stack.top());
+    ASSERT_TRUE(mapping);
+    const auto message = mapping->find({fabric->make_shared_string("message")});
+    ASSERT_NE(message, nullptr);
+    ASSERT_TRUE(std::holds_alternative<LpcStringRef>(message->value));
+    EXPECT_NE(std::get<LpcStringRef>(message->value)->view().find("Division by zero"), std::string_view::npos);
+    const auto function = mapping->find({fabric->make_shared_string("function")});
+    ASSERT_NE(function, nullptr);
+    EXPECT_EQ(std::get<LpcStringRef>(function->value)->view(), "fail");
+    EXPECT_TRUE(control.empty());
+    stack.pop();
+    stack.push(int32_t{0});
+    ASSERT_EQ(entry.execute(control, stack, 1), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 42u);
+}
+
+TEST(LpcCatchTest, NestedContextsAndControlFlowUnwind) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int fail() { return 1 / 0; }
+        mixed inner() { return catch { catch (fail()); }; }
+        mixed outer() { return catch { catch (1); fail(); }; }
+        int leave_break() { while (1) { catch { break; }; } return fail(); }
+        int leave_continue() { int n = 0; while (n < 1) { n++; catch { continue; }; } return fail(); }
+        int leave_return() { catch { return 5; }; return 6; }
+        int caller() { leave_return(); return fail(); }
+        mixed block() { int n = 3; mixed e = catch { int x = 4; n = 7; fail(); }; return ({n, e}); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto fabric = std::make_shared<ManagedRuntime>();
+    for (const auto* name : {"inner", "outer", "leave_break", "leave_continue", "leave_return", "caller", "block"}) {
+        SCOPED_TRACE(name);
+        lpcvm::Execution entry(fabric);
+        ASSERT_TRUE(program->lookup_method(name, &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        std::string_view which(name);
+        if (which == "leave_break" || which == "leave_continue" || which == "caller") {
+            EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
+        } else {
+            ASSERT_EQ(entry.execute(control, stack), 1);
+            EXPECT_TRUE(control.empty());
+            if (which == "inner") EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
+            if (which == "outer") EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(stack.top()));
+            if (which == "leave_return") EXPECT_EQ(std::get<uint32_t>(stack.top()), 5u);
+            if (which == "block") {
+                auto array = std::get<LpcArrayRef>(stack.top());
+                EXPECT_EQ(std::get<uint32_t>((*array)[0].value), 7u);
+                EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*array)[1].value));
+            }
+        }
+    }
+}
+
+TEST(LpcCatchTest, RemoteFailureRestoresCallerAndPreexistingFrames) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler callee_compiler;
+    callee_compiler.set_filename("callee.lpc");
+    ASSERT_TRUE(callee_compiler.parse("int fail() { return 1 / 0; }"));
+    auto callee_program = callee_compiler.generate_code();
+    ASSERT_NE(callee_program, nullptr);
+    lpcvm::ObjectRef target = lpcvm::create_shared<LpcObject>(fabric, callee_program);
+    LpcCompiler caller_compiler;
+    ASSERT_TRUE(caller_compiler.parse("mixed run(object target) { return catch (target->fail()); }"));
+    auto caller_program = caller_compiler.generate_code();
+    ASSERT_NE(caller_program, nullptr);
+    lpcvm::Execution entry(fabric);
+    ASSERT_TRUE(caller_program->lookup_method("run", &entry));
+    lpcvm::ReturnStack control;
+    control.push(nullptr, 7, 0, 0, nullptr, nullptr, {});
+    lpcvm::DataStack stack;
+    stack.push(target);
+    ASSERT_EQ(entry.execute(control, stack, 1), 1);
+    ASSERT_EQ(control.size(), 1u);
+    EXPECT_EQ(control.top().fp, 7u);
+    ASSERT_TRUE(std::holds_alternative<LpcMappingRef>(stack.top()));
+    auto mapping = std::get<LpcMappingRef>(stack.top());
+    auto file = mapping->find({fabric->make_shared_string("file")});
+    ASSERT_NE(file, nullptr);
+    EXPECT_EQ(std::get<LpcStringRef>(file->value)->view(), "callee.lpc");
+}
+
+TEST(LpcCatchTest, FailureWithoutBoundFabricProducesAnOwningMapping) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("mixed run() { return catch (1 / 0); }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution entry;
+    ASSERT_TRUE(program->lookup_method("run", &entry));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    ASSERT_TRUE(std::holds_alternative<LpcMappingRef>(stack.top()));
+    auto mapping = std::get<LpcMappingRef>(stack.top());
+    ASSERT_TRUE(mapping);
+    ManagedRuntime lookup;
+    auto message = mapping->find({lookup.make_shared_string("message")});
+    ASSERT_NE(message, nullptr);
+    EXPECT_NE(std::get<LpcStringRef>(message->value)->view().find("Division by zero"), std::string_view::npos);
+}

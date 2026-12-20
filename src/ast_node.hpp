@@ -120,6 +120,7 @@ namespace AST {
     };
     struct Catch {
         std::unique_ptr<ASTNode> expr;
+        ConstPool::IndexType zero_index;
     };
     struct Destruct {
         std::unique_ptr<ASTNode> target;

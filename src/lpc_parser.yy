@@ -1023,7 +1023,8 @@ expr_or_block
 
 catch_clause
     : L_CATCH expr_or_block
-        { ASSIGN_AST($$, @$, AST::Catch{ std::make_unique<ASTNode>(std::move($2)) }); }
+        { ASSIGN_AST($$, @$, AST::Catch{ std::make_unique<ASTNode>(std::move($2)),
+            yyget_extra(yyscanner)->consts->find_or_add(int32_t{0}) }); }
     ;
 
 destruct_stmt

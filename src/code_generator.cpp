@@ -175,7 +175,7 @@ void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
     emit_expression(*switch_stmt.condition);
     set_source_location(*switch_stmt.condition);
     emit(F_MATCH_SCALAR, 1);
-    controls_.push_back({false, local_depth_, using_depth_, {}, {}});
+    controls_.push_back({false, local_depth_, using_depth_, catch_depth_, {}, {}});
     switches_.push_back({});
 
     const auto num_locals = block ? block->num_locals : 0;
@@ -251,7 +251,7 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 emit_expression(*loop.condition);
                 exit_jump = emit_jump(F_JUMP_IF_FALSE);
             }
-            controls_.push_back({true, local_depth_, using_depth_, {}, {}});
+            controls_.push_back({true, local_depth_, using_depth_, catch_depth_, {}, {}});
             emit_statement(*loop.body);
             auto ctx = std::move(controls_.back());
             controls_.pop_back();
@@ -267,7 +267,7 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         },
         [&](const AST::PostTestedLoop& loop) {
             const auto top = position();
-            controls_.push_back({true, local_depth_, using_depth_, {}, {}});
+            controls_.push_back({true, local_depth_, using_depth_, catch_depth_, {}, {}});
             emit_statement(*loop.body);
             auto ctx = std::move(controls_.back());
             controls_.pop_back();
@@ -309,7 +309,7 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
             if (bindings.key)
                 store_target(*bindings.key, bindings.state_slot + 4);
             store_target(*bindings.value, bindings.state_slot + 5);
-            controls_.push_back({true, local_depth_, using_depth_, {}, {}});
+            controls_.push_back({true, local_depth_, using_depth_, catch_depth_, {}, {}});
             emit_statement(*loop.body);
             auto ctx = std::move(controls_.back());
             controls_.pop_back();
@@ -335,6 +335,8 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         [&](const AST::Break&) {
             if (controls_.empty())
                 throw std::runtime_error("break statement outside of loop or switch");
+            for (auto depth = catch_depth_; depth > controls_.back().catch_depth; --depth)
+                emit(F_CATCH_END);
             if (local_depth_ > controls_.back().local_depth)
                 emit(F_POP_N, local_depth_ - controls_.back().local_depth);
             for (auto depth = using_depth_; depth > controls_.back().using_depth; --depth)
@@ -346,6 +348,8 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
                 [](const auto& context) { return context.is_loop; });
             if (loop == controls_.rend())
                 throw std::runtime_error("continue statement outside of loop");
+            for (auto depth = catch_depth_; depth > loop->catch_depth; --depth)
+                emit(F_CATCH_END);
             if (local_depth_ > loop->local_depth)
                 emit(F_POP_N, local_depth_ - loop->local_depth);
             for (auto depth = using_depth_; depth > loop->using_depth; --depth)
@@ -419,6 +423,23 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
     context_ = EXPRESSION;
     set_source_location(expr);
     std::visit(overloaded {
+        [&](const AST::Catch& clause) {
+            if (!clause.expr)
+                throw std::runtime_error("Invalid catch AST");
+            const auto handler = emit_jump(F_CATCH_BEGIN);
+            ++catch_depth_;
+            if (std::holds_alternative<AST::Block>(clause.expr->node))
+                emit_statement(*clause.expr);
+            else {
+                emit_expression(*clause.expr);
+                emit(F_POP_N, 1);
+            }
+            --catch_depth_;
+            emit(F_CATCH_END);
+            set_source_location(expr);
+            emit(F_CONST_I4, clause.zero_index);
+            patch_jump(handler);
+        },
         [&](const AST::NumericConst& constant) {
             std::visit(overloaded {
                 [&](const int32_t& int_const)       { emit(F_CONST_I4, constant.index); },

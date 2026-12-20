@@ -391,6 +391,12 @@ struct Execution {
     int execute(ReturnStack& control, DataStack& stack, std::size_t num_args = 0,
                 bool has_keywords = false);
 
+private:
+    int execute_impl(ReturnStack& control, DataStack& stack, std::size_t num_args,
+                     bool has_keywords);
+
+public:
+
     const uint8_t* start_ = nullptr;
     const uint8_t* end_ = nullptr;
     const ObjectClass* prog_ = nullptr; // bytecode site to get F_CALL entry

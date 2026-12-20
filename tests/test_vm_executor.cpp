@@ -1131,8 +1131,8 @@ TEST(VMExecutorTest, CallsAllocateAndReuseLexicalMountFrames) {
 
     stack.push(int32_t{1});
     EXPECT_THROW(code.execute(control, stack, 1), std::runtime_error);
-    // The completed sibling calls must release their mount slots before reuse.
-    EXPECT_EQ(code.mnt0_, 5u); // root's 2 + middle's 3
+    // The entry binding is preserved; saved frames record nested mount bases.
+    EXPECT_EQ(code.mnt0_, 0u);
     ASSERT_EQ(control.size(), 2u);
     EXPECT_EQ(control.top().mbp, 2u);
     control.pop();
@@ -1158,7 +1158,7 @@ TEST(VMExecutorTest, RecursiveCallsHaveIndependentMountFrames) {
     lpcvm::DataStack stack;
     stack.push(int32_t{3});
     EXPECT_THROW(code.execute(control, stack, 1), std::runtime_error);
-    EXPECT_EQ(code.mnt0_, 6u);
+    EXPECT_EQ(code.mnt0_, 0u);
     ASSERT_EQ(control.size(), 3u);
     for (std::size_t base : {4u, 2u, 0u}) {
         EXPECT_EQ(control.top().mbp, base);
@@ -1175,4 +1175,15 @@ TEST(VMExecutorTest, MountAllocationChecksBaseOverflow) {
     lpcvm::DataStack stack;
     EXPECT_THROW(code.execute(control, stack), std::length_error);
     EXPECT_TRUE(control.empty());
+}
+
+TEST(VMExecutorTest, CatchInstructionsRejectMalformedOperands) {
+    for (const auto& bytecode : std::vector<std::vector<uint8_t>>{
+            {F_CATCH_BEGIN}, {F_CATCH_BEGIN, 2}, {F_CATCH_END},
+            {F_CATCH_END, 0}, {F_CATCH_END, 1}}) {
+        lpcvm::Execution code(bytecode.data(), bytecode.size());
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        EXPECT_THROW(code.execute(control, stack), std::runtime_error);
+    }
 }

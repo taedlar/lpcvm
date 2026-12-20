@@ -203,6 +203,7 @@ in [vm_opcodes.hpp](../src/vm_opcodes.hpp); execution handlers live in
 | String accumulator | `F_STR_BEGIN`, `F_STR_APPEND`, `F_STR_FINISH` | Consume a string to begin/append a chain, or push its completed temporary result. Arguments must be zero. |
 | Calls | `F_PUSH_FUNC`, `F_CALL`, `F_ADJUST_ARGS`, `F_RETURN` | Select a function, enter and normalize its frame, or return values to the caller. |
 | Branches | `F_JUMP`, `F_JUMP_IF_FALSE`, `F_JUMP_IF_FALSE_OR_POP`, `F_JUMP_IF_TRUE_OR_POP` | Change the program counter, optionally testing or removing the top value. |
+| Exception handling | `F_CATCH_BEGIN`, `F_CATCH_END` | Save a handler and execution context; remove it on normal exit. A caught exception restores the saved depths and pushes a diagnostic mapping at the handler target. |
 
 ### Operator Semantics
 

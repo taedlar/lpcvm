@@ -47,6 +47,7 @@ namespace lpcvm {
             bool is_loop;
             std::size_t local_depth; // number of block locals allocated when entering the construct
             std::size_t using_depth; // active using contexts that survive break/continue
+            std::size_t catch_depth;
             std::vector<std::size_t> breaks;
             std::vector<std::size_t> continues;
         };
@@ -57,6 +58,7 @@ namespace lpcvm {
         std::vector<SwitchContext> switches_;
         std::size_t local_depth_ = 0; // number of block locals currently allocated
         std::size_t using_depth_ = 0; // runtime mount and object contexts
+        std::size_t catch_depth_ = 0;
         std::vector<std::shared_ptr<SymbolTable::Entry>> using_contexts_; // null entries denote object contexts
         CodeGenerationOptions options_;
         std::function<void(ConstPool::IndexType)> import_native_method_;

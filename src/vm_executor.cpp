@@ -118,7 +118,13 @@ lpcvm::Execution& lpcvm::Execution::as_with(ObjectState* self, std::size_t vbp, 
  * @return The number of return values on the stack. Arguments are popped before returning
  * as like __stdcall convention. (The calee may reuse the stack space for locals)
  */
-int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size_t num_args,
+int lpcvm::Execution::execute(ReturnStack& control, DataStack& stack, std::size_t num_args,
+                              bool has_keywords) {
+    Execution active = *this;
+    return active.execute_impl(control, stack, num_args, has_keywords);
+}
+
+int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std::size_t num_args,
                                bool has_keywords) {
     // Keep the opcode address separate from pc, which advances over operands and jumps.
     const uint8_t* instruction_pc = start_;
@@ -143,7 +149,7 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
                 ALL_OPCODES(AS_LABEL) \
             }; \
             for (int i = Opcode::INVALID_VALUE; i < 256; ++i) { dispatch_table[i] = &&invalid_opcode; } \
-            VM_DISPATCH_ENTRY();
+            if (entry_ready) { VM_DISPATCH_ENTRY(); } else { VM_DISPATCH(); }
         #define VM_LOOP_END()
         #define VM_HANDLER(op) do_##op:
         #define VM_DISPATCH() \
@@ -161,6 +167,7 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
         #define VM_LOOP_START() \
             static uint8_t force_return[] = { F_RETURN, 0 }; \
             do { \
+                if (pc != force_return && pc >= end_) pc = &force_return[0]; \
                 if (pc != force_return) instruction_pc = pc; \
                 switch (*pc++) {
         #define VM_LOOP_END() \
@@ -203,6 +210,19 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             throw std::length_error("Mount stack size out of range");
         mounts.resize(mnt0_ + num_mounts_);
         bool string_active = false;
+        struct CatchFrame {
+            const uint8_t* handler;
+            std::size_t stack_size;
+            std::size_t control_size;
+            std::size_t fp;
+            std::size_t mount_size;
+            std::size_t using_size;
+            std::size_t using_base;
+            Execution binding;
+        };
+        std::vector<CatchFrame> catches;
+        for (;;) {
+        try {
         VM_LOOP_START()
 
         VM_HANDLER(F_EXTENDED_ARG) {
@@ -219,6 +239,27 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
         VM_HANDLER(F_POP_N) {
             oparg = (extended_arg << 8) | *pc++; // number of local variables to pop from the VM stack
             stack.pop_n(oparg);
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_CATCH_BEGIN) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing catch target");
+            oparg = (extended_arg << 8) | *pc++;
+            if (string_active || oparg > static_cast<std::size_t>(end_ - pc))
+                throw std::runtime_error("Invalid catch target or accumulator state");
+            catches.push_back({pc + oparg, stack.size(), control.size(), fp,
+                               mounts.size(), using_contexts.size(), using_base, *this});
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_CATCH_END) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing catch end argument");
+            oparg = (extended_arg << 8) | *pc++;
+            if (oparg || catches.empty() || catches.back().control_size != control.size())
+                throw std::runtime_error("Invalid catch end");
+            catches.pop_back();
             VM_DISPATCH();
         }
 
@@ -1108,6 +1149,8 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
             if (string_active)
                 throw std::runtime_error("Cannot return with an active string accumulator");
             oparg = pc ? (extended_arg << 8) | *pc++ : 0; // number of return values on the stack
+            while (!catches.empty() && catches.back().control_size == control.size())
+                catches.pop_back();
             if (oparg > stack.size() || stack.size() - oparg < fp)
                 throw std::runtime_error("Stack underflow on return");
             if (control.size() > entry_frame) {
@@ -1339,6 +1382,59 @@ int lpcvm::Execution::execute (ReturnStack& control, DataStack& stack, std::size
 
     invalid_opcode:
         throw std::runtime_error("Invalid opcode");
+
+        } catch (...) {
+            if (catches.empty())
+                throw;
+            std::string message;
+            try {
+                throw;
+            } catch (const std::bad_alloc&) {
+                throw;
+            } catch (const std::exception& error) {
+                message = error.what();
+            } catch (...) {
+                message = "Unknown exception";
+            }
+            auto frame = std::move(catches.back());
+            catches.pop_back();
+            if (stack.size() < frame.stack_size || control.size() < frame.control_size)
+                throw;
+            // Capture diagnostics at the failing instruction, before restoring the caller.
+            const auto location = prog_ ? prog_->lookup_source_location(instruction_pc) : std::nullopt;
+            auto result_fabric = frame.binding.fabric_;
+            if (!result_fabric)
+                result_fabric = std::make_shared<ManagedRuntime>();
+            auto mapping = result_fabric->make_container<LpcMappingRef>(5);
+            const auto put_string = [&](std::string_view key, std::string_view value) {
+                mapping->find_or_insert({result_fabric->make_shared_string(key)}).value =
+                    result_fabric->make_shared_string(value);
+            };
+            const auto put_int = [&](std::string_view key, int value) {
+                mapping->find_or_insert({result_fabric->make_shared_string(key)}).value = int32_t{value};
+            };
+            put_string("message", message);
+            put_string("file", location ? location->file_name : "<unknown-file>");
+            put_string("function", location ? location->func_name : "");
+            put_int("line", location ? location->lineno : 0);
+            put_int("column", location ? location->column : 0);
+            stack.pop_n(stack.size() - frame.stack_size);
+            while (control.size() > frame.control_size)
+                control.pop();
+            mounts.resize(frame.mount_size);
+            using_contexts.resize(frame.using_size);
+            using_base = frame.using_base;
+            fp = frame.fp;
+            *this = std::move(frame.binding);
+            pc = frame.handler;
+            instruction_pc = pc;
+            string_accumulator.clear();
+            string_active = false;
+            extended_arg = 0;
+            entry_ready = false;
+            stack.push(mapping);
+        }
+        }
 
     } catch (const std::overflow_error& error) {
         if (dynamic_cast<const lpcvm::Exception<std::overflow_error>*>(&error))

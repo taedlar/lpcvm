@@ -1212,3 +1212,15 @@ TEST_F(NativeCallTest, ObjectUsingCallsRequireMatchingLexicalContext) {
         EXPECT_EQ(compiler.generate_code(), nullptr);
     }
 }
+
+TEST_F(NativeCallTest, CatchRestoresUsingContextAfterNativeError) {
+    EXPECT_EQ(std::get<int32_t>(run(R"(
+        int main() {
+            mount ("test" => Outer, "other" => Inner);
+            using (Outer) {
+                catch { using (Inner) { ::missing(); } };
+                return ::value();
+            }
+        }
+    )")), 7);
+}

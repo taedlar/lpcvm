@@ -35,6 +35,14 @@ conditional expressions, and short-circuit logical operators.
 - String `+` concatenates two strings; string `+=` assigns the concatenated
   value to its target. Concatenation preserves embedded NUL bytes.
 
+`catch (expression)` and `catch { statements }` evaluate their contents and
+produce integer zero on normal completion. On a runtime exception they produce
+a mapping with `message`, `file`, `function`, `line`, and `column` fields.
+The message and source fields are strings; line and column are integers, zero
+when unavailable. The innermost catch handles the exception, unwinding nested
+calls and temporary values. Side effects completed before the exception remain.
+Allocation failures propagate to the host.
+
 ### Arrays
 
 Array literals use `({value, ...})`, including `({})` for an empty array.
