@@ -5,6 +5,7 @@
 #include "lpc_compiler.hpp"
 #include "native_module.hpp"
 #include "object_class.hpp"
+#include "vm_exception.hpp"
 #include "vm_executor.hpp"
 #include "vm_opcodes.hpp"
 #include <gtest/gtest.h>
@@ -972,6 +973,72 @@ TEST_F(NativeCallTest, CatchPreservesMountHookFailureLocation) {
     EXPECT_EQ(std::get<int32_t>(field("line")), 2);
     EXPECT_EQ(std::get<int32_t>(field("column")), 12);
     EXPECT_NE(std::get<LpcStringRef>(field("message"))->view().find("Division by zero"), std::string_view::npos);
+}
+
+TEST_F(NativeCallTest, OnlyEscapingExceptionsNotifyMasterAndReporterFailureIsIsolated) {
+    LpcCompiler policy;
+    policy.use_fabric(fabric);
+    policy.set_filename("policy.lpc");
+    ASSERT_TRUE(policy.parse(R"(
+        int reports;
+        mapping last_error;
+        object last_party;
+        string resource_mount(string request, string source, object requester) {
+            return 1 / 0;
+        }
+        int uncaught_exception(mapping diagnostic, object party) {
+            reports = reports + 1;
+            last_error = diagnostic;
+            last_party = party;
+            return 2 / 0;
+        }
+        int reset() { reports = 0; return reports; }
+        int count() { return reports; }
+        mapping diagnostic() { return last_error; }
+        object party() { return last_party; }
+    )"));
+    auto program = policy.generate_code();
+    ASSERT_TRUE(program);
+    auto master = LpcObject::create(fabric, "master", program).lock();
+    fabric->set_master(master);
+    const auto read = [&](std::string_view name) -> SValue {
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        auto method = fabric->make_shared_string(name);
+        EXPECT_EQ((*master)->call_method(&*method, &stack, &control, 0), 1);
+        return stack.top();
+    };
+    const auto count = [&] {
+        return std::visit([](const auto& value) -> int {
+            if constexpr (std::is_integral_v<std::decay_t<decltype(value)>>)
+                return static_cast<int>(value);
+            throw std::runtime_error("Expected an integer report count");
+        }, read("count"));
+    };
+    read("reset");
+    const auto caught = run(R"(mixed main() { return catch { mount ("test" => Module); }; })");
+    EXPECT_EQ(count(), 0);
+    try {
+        run(R"(int main() { mount ("test" => Module); return 0; })");
+        FAIL() << "Expected the original mount failure";
+    } catch (const lpcvm::Exception<std::runtime_error>& error) {
+        EXPECT_EQ(error.func_name(), "resource_mount");
+        EXPECT_EQ(error.party(), master);
+    }
+    EXPECT_EQ(count(), 1);
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>(read("party")).lock(), master);
+    const auto reported = std::get<LpcMappingRef>(read("diagnostic"));
+    for (const auto key : {"message", "file", "function", "line", "column"}) {
+        auto name = fabric->make_shared_string(key);
+        const auto* expected = std::get<LpcMappingRef>(caught)->find({name});
+        const auto* actual = reported->find({name});
+        ASSERT_TRUE(expected && actual);
+        if (std::holds_alternative<int32_t>(expected->value)) {
+            EXPECT_EQ(std::get<int32_t>(expected->value), std::get<int32_t>(actual->value));
+        } else {
+            EXPECT_EQ(std::get<LpcStringRef>(expected->value), std::get<LpcStringRef>(actual->value));
+        }
+    }
 }
 
 TEST_F(NativeCallTest, MasterRemapsGlobalAndLocalMounts) {

@@ -16,6 +16,7 @@ namespace lpcvm {
 class ExceptionContext {
 public:
     virtual ~ExceptionContext() = default;
+    virtual const ObjectRef& party() const noexcept = 0;
     virtual ObjectClass::SourceLocation source_location() const noexcept = 0;
 };
 
@@ -33,7 +34,7 @@ public:
     const std::string& func_name() const noexcept { return func_name_; }
     int lineno() const noexcept { return lineno_; }
     int column() const noexcept { return column_; }
-    const ObjectRef& party() const noexcept { return party_; }
+    const ObjectRef& party() const noexcept override { return party_; }
     ObjectClass::SourceLocation source_location() const noexcept override {
         return {source_file_, func_name_, lineno_, column_};
     }

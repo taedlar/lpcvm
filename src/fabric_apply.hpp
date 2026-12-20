@@ -39,4 +39,8 @@ namespace lpcvm {
     int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view name,
         std::string_view source_file, ObjectRef requester, const PathType* load_path = nullptr);
 
+    // Notify the master on isolated stacks. Reporting must preserve the host exception.
+    void apply_uncaught_exception(ManagedRuntime& sb, const LpcMappingRef& error,
+        ObjectRef party) noexcept;
+
 } // namespace lpcvm

@@ -7,13 +7,13 @@ policy; callers should use them instead of calling the policy hooks directly.
 
 ## Shared behavior
 
-Both functions receive a `ManagedRuntime`, consult its installed master policy,
+The apply functions receive a `ManagedRuntime`, consult its installed master policy,
 and invoke hooks on isolated data and return stacks. The hook method name is
 interned in the policy object's fabric. The policy object is retained while its
 hook runs. `source_file` is a host-supplied source identity, independent of debug
 locations or `#line` directives; it may be empty when unknown. `requester` is
 passed to LPC as an object handle and retained for the duration of the call.
-Policy exceptions propagate to the caller. When LPC `catch` intercepts an
+Mount and load policy exceptions propagate to the caller. When LPC `catch` intercepts an
 exception from an LPC hook, the mapping preserves the source location recorded
 by the hook's execution. For exceptions without LPC context, the VM uses the
 calling instruction's location.
@@ -88,3 +88,25 @@ Resource-name mapping and object loading are separate decisions:
 `resource_mount` resolves a mount name, while `object_load` controls whether a
 missing object may be loaded. Existing objects bypass only the load policy, not
 resource-name resolution performed by the caller.
+
+## `apply_uncaught_exception`
+
+```cpp
+void apply_uncaught_exception(ManagedRuntime& fabric, const LpcMappingRef& error,
+    ObjectRef party) noexcept;
+```
+
+When an exception escapes the outermost bytecode execution on a thread, the
+executor calls the current fabric's master hook `uncaught_exception(error, party)`.
+Nested executions, including policy calls on isolated stacks, first propagate to
+their caller so an enclosing LPC `catch` can handle the failure without a report.
+
+The hook receives the same diagnostic mapping as LPC `catch` with `message`,
+`file`, `function`, `line` and `column`. The second argument is a handle to the
+raising object, empty for objectless execution. A nested VM exception retains
+its original location and raising object.
+
+Reporting is best effort. Missing hooks, unavailable masters, hook return values
+and reporting failures are ignored. The original exception continues to the
+host with its existing type and context. Allocation failures (`std::bad_alloc`)
+bypass both LPC handlers and reporting.
