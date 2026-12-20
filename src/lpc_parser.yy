@@ -1012,9 +1012,16 @@ expr_or_block
     ;
 
 catch_clause
-    : L_CATCH expr_or_block
-        { ASSIGN_AST($$, @$, AST::Catch{ std::make_unique<ASTNode>(std::move($2)),
-            yyget_extra(yyscanner)->consts->find_or_add(int32_t{0}) }); }
+    : L_CATCH
+        <SymbolSignature>{ $$ = yyget_extra(yyscanner)->variable_signature; }[outer]
+      expr_or_block[body]
+        {
+            // A catch initializer can contain declarations of its own.
+            auto lpcc = yyget_extra(yyscanner);
+            lpcc->variable_signature = $outer;
+            ASSIGN_AST($$, @$, AST::Catch{ std::make_unique<ASTNode>(std::move($body)),
+                lpcc->consts->find_or_add(int32_t{0}) });
+        }
     ;
 
 destruct_stmt

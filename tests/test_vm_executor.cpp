@@ -1180,7 +1180,10 @@ TEST(VMExecutorTest, MountAllocationChecksBaseOverflow) {
 TEST(VMExecutorTest, CatchInstructionsRejectMalformedOperands) {
     for (const auto& bytecode : std::vector<std::vector<uint8_t>>{
             {F_CATCH_BEGIN}, {F_CATCH_BEGIN, 2}, {F_CATCH_END},
-            {F_CATCH_END, 0}, {F_CATCH_END, 1}}) {
+            {F_CATCH_END, 0}, {F_CATCH_END, 1},
+            {F_CATCH_BEGIN, 1, F_CATCH_END, 1}, // invalid end would resume at its operand
+            {F_CATCH_BEGIN, 1, F_CATCH_END, 0, F_RETURN, 0}, // inside an operand
+            {F_CATCH_BEGIN, 4, F_CATCH_END, 0, F_RETURN, 0, F_PUSH_N}}) { // incomplete target
         lpcvm::Execution code(bytecode.data(), bytecode.size());
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;

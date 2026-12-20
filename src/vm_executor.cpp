@@ -246,7 +246,10 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             if (pc >= end_)
                 throw std::runtime_error("Missing catch target");
             oparg = (extended_arg << 8) | *pc++;
-            if (string_active || oparg > static_cast<std::size_t>(end_ - pc))
+            // Handlers must start on a complete word or at the implicit return.
+            const auto remaining = static_cast<std::size_t>(end_ - pc);
+            if (string_active || oparg > remaining || (pc - start_ + oparg) % 2 != 0 ||
+                remaining - oparg == 1)
                 throw std::runtime_error("Invalid catch target or accumulator state");
             catches.push_back({pc + oparg, stack.size(), control.size(), fp,
                                mounts.size(), using_contexts.size(), using_base, *this});
@@ -1387,12 +1390,16 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             if (catches.empty())
                 throw;
             std::string message;
+            std::optional<ObjectClass::SourceLocation> location;
             try {
                 throw;
             } catch (const std::bad_alloc&) {
                 throw;
             } catch (const std::exception& error) {
                 message = error.what();
+                // A nested execution (e.g. a master hook) already identified the failing instruction.
+                if (const auto* context = dynamic_cast<const ExceptionContext*>(&error))
+                    location = context->source_location();
             } catch (...) {
                 message = "Unknown exception";
             }
@@ -1401,7 +1408,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             if (stack.size() < frame.stack_size || control.size() < frame.control_size)
                 throw;
             // Capture diagnostics at the failing instruction, before restoring the caller.
-            const auto location = prog_ ? prog_->lookup_source_location(instruction_pc) : std::nullopt;
+            if (!location && prog_)
+                location = prog_->lookup_source_location(instruction_pc);
             auto result_fabric = frame.binding.fabric_;
             if (!result_fabric)
                 result_fabric = std::make_shared<ManagedRuntime>();
@@ -1436,29 +1444,19 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
         }
         }
 
+    } catch (const ExceptionContext&) {
+        throw;
     } catch (const std::overflow_error& error) {
-        if (dynamic_cast<const lpcvm::Exception<std::overflow_error>*>(&error))
-            throw;
         throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
     } catch (const std::runtime_error& error) {
-        if (dynamic_cast<const lpcvm::Exception<std::runtime_error>*>(&error))
-            throw;
         throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
     } catch (const std::length_error& error) {
-        if (dynamic_cast<const lpcvm::Exception<std::length_error>*>(&error))
-            throw;
         throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
     } catch (const std::out_of_range& error) {
-        if (dynamic_cast<const lpcvm::Exception<std::out_of_range>*>(&error))
-            throw;
         throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
     } catch (const std::invalid_argument& error) {
-        if (dynamic_cast<const lpcvm::Exception<std::invalid_argument>*>(&error))
-            throw;
         throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
     } catch (const std::bad_variant_access& error) {
-        if (dynamic_cast<const lpcvm::Exception<std::bad_variant_access>*>(&error))
-            throw;
         throw lpcvm::Exception(error, prog_, instruction_pc, obj_ref_);
     }
 

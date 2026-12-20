@@ -205,6 +205,10 @@ in [vm_opcodes.hpp](../src/vm_opcodes.hpp); execution handlers live in
 | Branches | `F_JUMP`, `F_JUMP_IF_FALSE`, `F_JUMP_IF_FALSE_OR_POP`, `F_JUMP_IF_TRUE_OR_POP` | Change the program counter, optionally testing or removing the top value. |
 | Exception handling | `F_CATCH_BEGIN`, `F_CATCH_END` | Save a handler and execution context; remove it on normal exit. A caught exception restores the saved depths and pushes a diagnostic mapping at the handler target. |
 
+`F_CATCH_BEGIN` encodes a forward byte offset from the next instruction. The
+target must lie on a two-byte boundary relative to the function start and
+point to a complete instruction or the implicit return at the end of the function.
+
 ### Operator Semantics
 
 The argument to `F_UNARY_OP` or `F_BINARY_OP` selects the operation. Unary

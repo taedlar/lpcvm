@@ -1997,6 +1997,24 @@ TEST(LpcCatchTest, SuccessfulExpressionsAndBlocksProduceZero) {
     }
 }
 
+TEST(LpcCatchTest, NestedDeclarationsPreserveEnclosingType) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int run() {
+            int result = catch { int inner = catch { string temporary; }; string other; }, next = 0;
+            return result || next;
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution entry; // integer assignments must work without a string buffer fabric
+    ASSERT_TRUE(program->lookup_method("run", &entry));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
+}
+
 TEST(LpcCatchTest, BlockLocalsAndJumpsPreservePendingOperands) {
     for (const auto* body : {
         "return 10 + catch { int x = 7; };",

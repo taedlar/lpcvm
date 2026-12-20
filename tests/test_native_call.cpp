@@ -947,6 +947,33 @@ TEST(FabricApplyTest, DefaultInternsRequest) {
     EXPECT_EQ(result, fabric.make_shared_string(request));
 }
 
+TEST_F(NativeCallTest, CatchPreservesMountHookFailureLocation) {
+    LpcCompiler policy;
+    policy.use_fabric(fabric);
+    policy.set_filename("policy.lpc");
+    ASSERT_TRUE(policy.parse(R"(string resource_mount(string request, string source, object requester) {
+    return 1 / 0;
+})"));
+    auto program = policy.generate_code();
+    ASSERT_NE(program, nullptr);
+    fabric->set_master(LpcObject::create(fabric, "master", program).lock());
+
+    const auto result = run(R"(mixed main() { return catch { mount ("test" => Module); }; })");
+    const auto& error = std::get<LpcMappingRef>(result);
+    ASSERT_TRUE(error);
+    const auto field = [&](std::string_view key) -> const SValue& {
+        const auto* value = error->find({fabric->make_shared_string(key)});
+        if (!value)
+            throw std::runtime_error("Missing catch field " + std::string(key));
+        return value->value;
+    };
+    EXPECT_EQ(std::get<LpcStringRef>(field("file"))->view(), "policy.lpc");
+    EXPECT_EQ(std::get<LpcStringRef>(field("function"))->view(), "resource_mount");
+    EXPECT_EQ(std::get<int32_t>(field("line")), 2);
+    EXPECT_EQ(std::get<int32_t>(field("column")), 12);
+    EXPECT_NE(std::get<LpcStringRef>(field("message"))->view().find("Division by zero"), std::string_view::npos);
+}
+
 TEST_F(NativeCallTest, MasterRemapsGlobalAndLocalMounts) {
     LpcCompiler policy;
     policy.use_fabric(fabric);
