@@ -35,6 +35,14 @@ conditional expressions, and short-circuit logical operators.
 - String `+` concatenates two strings; string `+=` assigns the concatenated
   value to its target. Concatenation preserves embedded NUL bytes.
 
+`catch (expression)` and `catch { statements }` evaluate their contents and
+produce integer zero on normal completion. On a runtime exception they produce
+a mapping with `message`, `file`, `function`, `line`, and `column` fields.
+The message and source fields are strings; line and column are integers, zero
+when unavailable. The innermost catch handles the exception, unwinding nested
+calls and temporary values. Side effects completed before the exception remain.
+Allocation failures propagate to the host.
+
 ### Arrays
 
 Array literals use `({value, ...})`, including `({})` for an empty array.
@@ -541,6 +549,13 @@ language constructs consumed by later compiler stages.
 A visitor-pattern [bytecode generator](../src/code_generator.cpp) traverses the
 AST and emits VM bytecode. See [vm-architecture.md](vm-architecture.md) for the
 execution model and bytecode architecture.
+
+The parser assigns lexical indices to locals. The compiler maps each block's
+first index to the next free frame slot, above any operands already on the
+stack. For example, in `10 + catch { int x = 7; }`, the left operand stays
+below `x`. A loop or switch records its entry depth. A `break` or `continue`
+discards locals and unfinished expression operands above the target depth,
+preserving operands that were live when the construct began.
 
 `LpcCompiler::generate_code()` enables accumulator lowering by default
 for addition chains made entirely of string literals and statically declared

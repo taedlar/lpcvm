@@ -78,6 +78,7 @@ namespace AST {
     struct Block {
         uint32_t num_locals; // for block scope
         std::unique_ptr<ASTNode> stmts;
+        uint32_t local_base = 0; // first lexical index assigned in this scope
     };
     struct Cond {
         std::unique_ptr<ASTNode> condition;
@@ -120,6 +121,7 @@ namespace AST {
     };
     struct Catch {
         std::unique_ptr<ASTNode> expr;
+        ConstPool::IndexType zero_index;
     };
     struct Destruct {
         std::unique_ptr<ASTNode> target;

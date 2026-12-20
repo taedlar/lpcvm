@@ -13,7 +13,10 @@ interned in the policy object's fabric. The policy object is retained while its
 hook runs. `source_file` is a host-supplied source identity, independent of debug
 locations or `#line` directives; it may be empty when unknown. `requester` is
 passed to LPC as an object handle and retained for the duration of the call.
-Policy exceptions propagate to the caller.
+Policy exceptions propagate to the caller. When LPC `catch` intercepts an
+exception from an LPC hook, the mapping preserves the source location recorded
+by the hook's execution. For exceptions without LPC context, the VM uses the
+calling instruction's location.
 
 The status values are `LPCVM_APPLY_SUCCESS`, `LPCVM_APPLY_DENIED`, and
 `LPCVM_APPLY_RESOURCE_NOT_FOUND`. A missing hook or unavailable policy fabric

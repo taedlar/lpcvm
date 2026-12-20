@@ -190,11 +190,20 @@ LPCVM supports RAII and native C++ exceptions. Bytecode execution reports runtim
 errors through standard exceptions such as `std::runtime_error`. C++ stack
 unwinding destroys local RAII objects and releases the resources they own.
 
-On an exception, bytecode execution leaves caller-owned object state, data stacks,
+An LPC catch intercepts runtime exceptions and restores its saved data
+and return stack depths and execution context; completed state changes remain.
+The caught value is a mapping described in [LPC Language](lpc-language.md#expressions-and-types).
+Allocation failures propagate to the host. Without an execution fabric, the VM
+uses a temporary runtime to allocate the caught value; the mapping and its strings
+remain valid after that runtime is destroyed.
+
+On an uncaught exception, bytecode execution leaves caller-owned object state, data stacks,
 and return stacks available for diagnostic trace dumps to assist LPC debugging.
 It does not roll back state changes or automatically reset the VM stacks; their
 contents reflect execution up to the failure. Values retained in those stacks
 remain alive until the caller removes them or destroys the stacks.
+The `Execution` binding itself is preserved after both success and failure, so
+it can be reused with clean stacks even if a nested call failed.
 
 ## Virtual Machine
 

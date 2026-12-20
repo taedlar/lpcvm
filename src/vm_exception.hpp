@@ -12,8 +12,15 @@
 
 namespace lpcvm {
 
+// Shared by all decorated exceptions, regardless of the underlying C++ type.
+class ExceptionContext {
+public:
+    virtual ~ExceptionContext() = default;
+    virtual ObjectClass::SourceLocation source_location() const noexcept = 0;
+};
+
 template <typename E>
-class Exception : public E {
+class Exception : public E, public ExceptionContext {
     static_assert(std::is_base_of_v<std::exception, E>,
         "lpcvm::Exception requires a standard exception type");
 
@@ -27,6 +34,9 @@ public:
     int lineno() const noexcept { return lineno_; }
     int column() const noexcept { return column_; }
     const ObjectRef& party() const noexcept { return party_; }
+    ObjectClass::SourceLocation source_location() const noexcept override {
+        return {source_file_, func_name_, lineno_, column_};
+    }
 
     const char* what() const noexcept override { return message_.c_str(); }
 

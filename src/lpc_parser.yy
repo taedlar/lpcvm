@@ -91,6 +91,30 @@
     } // namespace yy
 }
 
+%code {
+    // Loop scopes need slots even when a declaration emits no initializer,
+    // or when the body is a declaration without braces.
+    static ASTNode finish_loop(YY_EXTRA_TYPE lpcc, ASTNode loop, ASTNode init = {}) {
+        const auto base = lpcc->current_scope->overlay_base();
+        const auto count = lpcc->next_local - base;
+        lpcc->next_local = base;
+        lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
+        lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
+
+        const bool has_init = !std::holds_alternative<std::monostate>(init.node);
+        if (!count && !has_init)
+            return loop;
+
+        const auto source = loop.src;
+        const auto list_source = has_init ? init.src : source;
+        AST::List statements;
+        if (has_init)
+            statements.elts.push_back(std::move(init));
+        statements.elts.push_back(std::move(loop));
+        return ASTNode(AST::Block{count, std::make_unique<ASTNode>(std::move(statements), list_source), base}, source);
+    }
+}
+
 %token L_MOUNT L_INHERIT L_USING
 %token L_IF L_ELSE
 %token L_WHILE L_DO L_FOR L_FOREACH L_IN
@@ -605,10 +629,10 @@ block
      stmt_list '}'
         {
             auto lpcc = yyget_extra(yyscanner);
-            auto num_locals = lpcc->next_local;
+            const auto base = lpcc->current_scope->overlay_base();
+            const auto num_locals = lpcc->next_local - base;
             if (lpcc->current_scope->scope_type() == SymbolTable::ScopeType::BLOCK) {
-                num_locals -= lpcc->current_scope->overlay_base();
-                lpcc->next_local = lpcc->current_scope->overlay_base(); // restore the local variable counter to the overlay base of the enclosing block
+                lpcc->next_local = base;
                 lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
                 lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
             }
@@ -617,7 +641,8 @@ block
             }
             ASSIGN_AST($$, @$, AST::Block{
                 .num_locals = num_locals,
-                .stmts = std::make_unique<ASTNode>(std::move($3))
+                .stmts = std::make_unique<ASTNode>(std::move($3)),
+                .local_base = base
             });
         }
     ;
@@ -852,27 +877,13 @@ for_stmt
     : for_begin loop_init[init] opt_comma_expr[cond] ';' opt_comma_expr[step] ')' stmt[body]
         {
             auto lpcc = yyget_extra(yyscanner);
-            // leave the loop scope, releasing the locals declared in the init clause
-            const uint32_t num_locals = lpcc->next_local - lpcc->current_scope->overlay_base();
-            lpcc->next_local = lpcc->current_scope->overlay_base();
-            lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
-            lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
-            ASTNode for_loop;
-            ASSIGN_AST(for_loop, @$, AST::PreTestedLoop{
+            ASTNode loop;
+            ASSIGN_AST(loop, @$, AST::PreTestedLoop{
                 std::make_unique<ASTNode>(std::move($cond)),
                 std::make_unique<ASTNode>(std::move($step)),
                 std::make_unique<ASTNode>(std::move($body))
             });
-            if ($init.node.index() != 0) {
-                std::vector<ASTNode> stmts;
-                auto list_source = $init.src;
-                stmts.push_back(std::move($init));
-                stmts.push_back(std::move(for_loop));
-                ASSIGN_AST($$, @$, AST::Block{ num_locals, std::make_unique<ASTNode>(AST::List{ std::move(stmts) }, list_source) });
-            }
-            else {
-                $$ = for_loop;
-            }
+            $$ = finish_loop(lpcc, std::move(loop), std::move($init));
         }
     ;
 
@@ -923,10 +934,6 @@ foreach_stmt
         {
             auto lpcc = yyget_extra(yyscanner);
             const uint32_t base = lpcc->current_scope->overlay_base();
-            const uint32_t num_locals = lpcc->next_local - base;
-            lpcc->next_local = base;
-            lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
-            lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
             auto& targets = std::get<AST::List>($targets.node).elts;
             auto key = targets.size() == 2 ? std::make_unique<ASTNode>(std::move(targets[0])) : nullptr;
             auto value = std::make_unique<ASTNode>(std::move(targets.back()));
@@ -937,9 +944,7 @@ foreach_stmt
                 std::make_unique<ASTNode>(std::move($collection)),
                 std::make_unique<ASTNode>(std::move($body))
             });
-            std::vector<ASTNode> stmts;
-            stmts.push_back(std::move(loop));
-            ASSIGN_AST($$, @$, AST::Block{num_locals, std::make_unique<ASTNode>(AST::List{std::move(stmts)}, source_location(@$, lpcc))});
+            $$ = finish_loop(lpcc, std::move(loop));
         }
     ;
 
@@ -955,39 +960,24 @@ while_stmt
     : while_begin comma_expr[cond] ')' stmt[body]
         {
             auto lpcc = yyget_extra(yyscanner);
-            lpcc->next_local = lpcc->current_scope->overlay_base();
-            lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
-            lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
-            ASSIGN_AST($$, @$, AST::PreTestedLoop{
-                std::make_unique<ASTNode>(std::move($cond)),
-                nullptr,
-                std::make_unique<ASTNode>(std::move($body))
-            });
-        }
-    | while_begin loop_init[init] comma_expr[cond] ')' stmt[body]
-        {
-            auto lpcc = yyget_extra(yyscanner);
-            // leave the loop scope, releasing the locals declared in the init clause
-            const uint32_t num_locals = lpcc->next_local - lpcc->current_scope->overlay_base();
-            lpcc->next_local = lpcc->current_scope->overlay_base();
-            lpcc->next_local_mount = lpcc->current_scope->mount_overlay_base();
-            lpcc->current_scope = lpcc->current_scope->get_enclosing_scope();
             ASTNode loop;
             ASSIGN_AST(loop, @$, AST::PreTestedLoop{
                 std::make_unique<ASTNode>(std::move($cond)),
                 nullptr,
                 std::make_unique<ASTNode>(std::move($body))
             });
-            if ($init.node.index() != 0) {
-                std::vector<ASTNode> stmts;
-                auto list_source = $init.src;
-                stmts.push_back(std::move($init));
-                stmts.push_back(std::move(loop));
-                ASSIGN_AST($$, @$, AST::Block{ num_locals, std::make_unique<ASTNode>(AST::List{ std::move(stmts) }, list_source) });
-            }
-            else {
-                $$ = loop;
-            }
+            $$ = finish_loop(lpcc, std::move(loop));
+        }
+    | while_begin loop_init[init] comma_expr[cond] ')' stmt[body]
+        {
+            auto lpcc = yyget_extra(yyscanner);
+            ASTNode loop;
+            ASSIGN_AST(loop, @$, AST::PreTestedLoop{
+                std::make_unique<ASTNode>(std::move($cond)),
+                nullptr,
+                std::make_unique<ASTNode>(std::move($body))
+            });
+            $$ = finish_loop(lpcc, std::move(loop), std::move($init));
         }
     ;
 
@@ -1022,8 +1012,16 @@ expr_or_block
     ;
 
 catch_clause
-    : L_CATCH expr_or_block
-        { ASSIGN_AST($$, @$, AST::Catch{ std::make_unique<ASTNode>(std::move($2)) }); }
+    : L_CATCH
+        <SymbolSignature>{ $$ = yyget_extra(yyscanner)->variable_signature; }[outer]
+      expr_or_block[body]
+        {
+            // A catch initializer can contain declarations of its own.
+            auto lpcc = yyget_extra(yyscanner);
+            lpcc->variable_signature = $outer;
+            ASSIGN_AST($$, @$, AST::Catch{ std::make_unique<ASTNode>(std::move($body)),
+                lpcc->consts->find_or_add(int32_t{0}) });
+        }
     ;
 
 destruct_stmt
