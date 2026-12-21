@@ -332,6 +332,29 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             VM_DISPATCH();
         }
 
+        VM_HANDLER(F_DESTRUCT) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing destruct argument");
+            oparg = (extended_arg << 8) | *pc++;
+            if (oparg)
+                throw std::runtime_error("Invalid destruct argument");
+            if (stack.size() <= fp)
+                throw std::runtime_error("Evaluation stack underflow");
+            {
+                const auto* handle = std::get_if<ObjectHandle>(&stack.top());
+                if (!handle)
+                    throw std::runtime_error("Destruct requires an object handle");
+                if (auto object = handle->lock()) {
+                    auto owner = (*object)->retain_fabric();
+                    if (!owner)
+                        throw std::runtime_error("Destruct requires the object's runtime");
+                    owner->destruct_object(*handle);
+                }
+            }
+            stack.assign(stack.size() - 1, std::monostate{});
+            VM_DISPATCH();
+        }
+
         VM_HANDLER(F_ADJUST_ARGS) {
             if (pc >= end_)
                 throw std::runtime_error("Missing argument count");

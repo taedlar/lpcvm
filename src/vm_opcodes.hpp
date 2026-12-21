@@ -61,6 +61,7 @@
     X(F_ITER_NEXT) \
     X(F_CATCH_BEGIN) \
     X(F_CATCH_END) \
+    X(F_DESTRUCT) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -93,6 +94,8 @@
 /// and value slots and pushes a boolean indicating whether an entry was found.
 /// F_CATCH_BEGIN saves a handler at the unsigned forward offset from the next instruction.
 /// F_CATCH_END removes the innermost handler in the current frame; its argument is zero.
+/// F_DESTRUCT replaces an object handle on top of the stack with void after
+/// removing the live object from its owning runtime. Expired handles become void.
 /// F_SWAP exchanges the top two stack values; its argument must be zero.
 /// F_STORE_LOCAL_BUFFER copies the stack-top string into an LpcBuffer local, reusing it when unshared.
 /// F_STR_FINISH_LOCAL moves the accumulator into an LpcBuffer local and pushes the local's reference.
