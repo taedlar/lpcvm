@@ -36,6 +36,11 @@ See [VM Fabric](vm-fabric.md) for implementations, service contracts, and usage.
   The LPC `object` data type does not imply ownership of object, it is a handle (weak reference).
 - LPCVM can **destruct** a loaded object by erasing the primary reference in object table.
   The destruction take place when all references held by C++ code are released.
+- `destruct` accepts a variable or indexed lvalue containing an object handle.
+  It removes the object from its owning runtime and replaces that lvalue with an
+  undefined value. Other handles retain their identity and expire when the last
+  owning reference is released. An expired handle can also be destructed;
+  non-handle values raise an error.
 - Hot-reloading replaces the registered blueprint object in object table with a newer version. Existing clones continue to use the old version.
 - Each object has its own **object state** (variables, I/O buffers, and other attributes).
   - The LPC `object` data type is a handle to an individual object and allows access to its state.

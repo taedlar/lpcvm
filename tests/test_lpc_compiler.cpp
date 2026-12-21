@@ -1709,6 +1709,94 @@ TEST(LpcCompilerTest, ForInitVariableScope) {
     EXPECT_TRUE(compiler.parse("int f() { int i = 1; for (int j = 1; j; j = j - 1) {} return i; }"));
 }
 
+TEST(LpcCompilerTest, DestructUpdatesLvaluesAndRemovesObjects) {
+    struct Case { const char* body; };
+    for (const auto& test : {
+        Case{"destruct obj; return ({obj, alias, 1});"},
+        Case{"global = obj; destruct global; return ({global, alias, 1});"},
+        Case{"mixed a = ({obj}); int i = 0; destruct a[i++]; return ({a[0], alias, i});"},
+        Case{"mixed m = ([0: obj]); int i = 0; destruct m[i++]; return ({m[0], alias, i});"},
+        Case{"mixed a = ({({obj})}); int i = 0; destruct a[0][i++]; return ({a[0][0], alias, i});"}
+    }) {
+        SCOPED_TRACE(test.body);
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(std::string("mixed global; mixed f(mixed obj) { mixed alias = obj; ") +
+                                   test.body + " }"));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        auto owner = std::make_shared<ManagedRuntime>();
+        auto caller = std::make_shared<ManagedRuntime>();
+        auto handle = LpcObject::create(owner, "target", std::make_shared<ObjectClass>());
+        auto retained = handle.lock();
+        ASSERT_TRUE(retained);
+        lpcvm::Execution code(caller);
+        ASSERT_TRUE(program->lookup_method("f", &code));
+        ObjectState state(program->num_variables_inheriting());
+        code.as_with(&state);
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{123});
+        stack.push(handle);
+        ASSERT_EQ(code.execute(control, stack, 1), 1);
+        ASSERT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 123);
+        auto result = std::get<LpcArrayRef>(stack.top());
+        ASSERT_EQ(result->size(), 3u);
+        EXPECT_TRUE(std::holds_alternative<std::monostate>((*result)[0].value));
+        ASSERT_TRUE(std::holds_alternative<lpcvm::ObjectHandle>((*result)[1].value));
+        EXPECT_FALSE(std::get<lpcvm::ObjectHandle>((*result)[1].value).expired());
+        std::visit([](const auto& value) {
+            if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+                EXPECT_EQ(value, 1);
+            else
+                ADD_FAILURE() << "Expected numeric result";
+        }, (*result)[2].value);
+        EXPECT_FALSE(owner->find_object("target"));
+        retained.reset();
+        EXPECT_TRUE(handle.expired());
+        EXPECT_TRUE(std::get<lpcvm::ObjectHandle>((*result)[1].value).expired());
+        EXPECT_TRUE(control.empty());
+    }
+}
+
+TEST(LpcCompilerTest, DestructRejectsInvalidLvalues) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("mixed f() { destruct self; return 0; }"));
+    EXPECT_EQ(compiler.generate_code(), nullptr);
+}
+
+TEST(LpcCompilerTest, DestructFailurePreservesTarget) {
+    struct RejectingRuntime : ManagedRuntime {
+        void destruct_object(lpcvm::ObjectHandle) override {
+            throw std::runtime_error("Destruction rejected");
+        }
+    };
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed f(mixed obj) {
+            mixed a = ({obj});
+            mixed error = catch { destruct a[0]; };
+            return ({a[0], error});
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto owner = std::make_shared<RejectingRuntime>();
+    auto handle = LpcObject::create(owner, "target", std::make_shared<ObjectClass>());
+    for (const SValue& value : {SValue(handle), SValue(int32_t{42})}) {
+        lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+        ASSERT_TRUE(program->lookup_method("f", &code));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(value);
+        ASSERT_EQ(code.execute(control, stack, 1), 1);
+        auto result = std::get<LpcArrayRef>(stack.top());
+        EXPECT_EQ(lpcvm::compare_svalues((*result)[0].value, value), 0);
+        EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*result)[1].value));
+        EXPECT_TRUE(owner->find_object("target"));
+    }
+}
+
 TEST(LpcCompilerTest, ArrayElementAssignments) {
     struct Case { const char* body; int expected; };
     for (const auto& test : {

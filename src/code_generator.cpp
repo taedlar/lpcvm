@@ -437,6 +437,26 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
         [&](const std::monostate&) {
             // empty statement
         },
+        [&](const AST::Destruct& destruct) {
+            if (!destruct.target)
+                throw std::runtime_error("Invalid destruct AST");
+            if (const auto* var = std::get_if<AST::Variable>(&destruct.target->node)) {
+                emit_variable_load(*var);
+                set_source_location(stmt);
+                emit(F_DESTRUCT);
+                emit_variable_store(*var);
+            } else if (const auto* index = std::get_if<AST::Index>(&destruct.target->node)) {
+                emit_expression(*index->container);
+                emit_operand(*index->index, 1);
+                set_source_location(stmt);
+                emit(F_LOAD_INDEX, 1);
+                emit(F_DESTRUCT);
+                emit(F_STORE_INDEX);
+            } else {
+                throw std::runtime_error("Unsupported destruct target");
+            }
+            emit(F_POP_N, 1);
+        },
         [&](const AST::Return& ret_stmt) {
             if (ret_stmt.expr) {
                 emit_expression(*ret_stmt.expr);

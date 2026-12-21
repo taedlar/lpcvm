@@ -41,6 +41,32 @@ TEST(VMExecutorTest, ClonePackageRejectsMalformedBytecode) {
     }
 }
 
+TEST(VMExecutorTest, DestructValidatesOperandsAndClearsExpiredHandles) {
+    for (const std::vector<uint8_t>& bytecode : {
+            std::vector<uint8_t>{F_DESTRUCT},
+            std::vector<uint8_t>{F_DESTRUCT, 0},
+            std::vector<uint8_t>{F_PUSH_N, 1, F_DESTRUCT, 1},
+            std::vector<uint8_t>{F_PUSH_N, 1, F_DESTRUCT, 0}}) {
+        lpcvm::Execution code(bytecode.data(), bytecode.size());
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        EXPECT_THROW(code.execute(control, stack), std::runtime_error);
+    }
+    auto runtime = std::make_shared<ManagedRuntime>();
+    lpcvm::ObjectHandle expired;
+    {
+        auto object = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+        expired = lpcvm::ObjectHandle(object);
+    }
+    const uint8_t bytecode[] = {F_DESTRUCT, 0, F_RETURN, 1};
+    lpcvm::Execution code(bytecode, sizeof(bytecode));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    stack.push(expired);
+    ASSERT_EQ(code.execute(control, stack, 1), 1);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(stack.top()));
+}
+
 TEST(VMExecutorTest, IterationRejectsMalformedBytecode) {
     auto fabric = std::make_shared<ManagedRuntime>();
     for (const std::vector<uint8_t>& bytecode : {
