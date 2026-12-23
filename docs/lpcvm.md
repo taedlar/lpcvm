@@ -158,36 +158,11 @@ connection, without making their lifetimes depend on every LPC variable that
 refers to them. The runtime's object table can be shared across multiple fabric
 implementations or scopes, enabling flexible object lifecycle management.
 
-`NativeModule` registers native functions with `add_method()` and can import a
-function with `import_method(source, name)`, where `source` is an owning
-`lpcvm::SharedPtr<NativeModule>`. `export_methods()` returns names and signatures
-from a finalized module, including its imported methods. Importing requests this
-list and rejects names the source does not export. Register and import methods
-before calling `finalize_methods()`; all names share one namespace. Imports reject
-duplicate names immediately and suggest using an aliased mount instead. Other
-duplicates are rejected at finalization.
-
-`add_prototype()` registers a native factory before finalization. Prototype and
-method names share a namespace; prototypes are not included in method imports.
-`query_member()` reports `Prototype` for registered factories, and
-`clone_prototype()` dispatches using an identity interned in the receiver's
-fabric. Its stack input is a sequence of initializer key/value pairs; a void key
-denotes a positional value. A successful factory consumes the pairs, pushes one
-live handle registered in the package's fabric, and returns 1. An unknown
-prototype returns -1 without changing either stack. Factories validate their
-initializer names and counts, preserve borrowed values they retain, and clean
-up partial registrations on exceptions.
-
-Imports copy the resolved native function pointer and retain the module that
-originally registered it, including when importing an imported method.
-`call_method()` performs one lookup, then invokes that pointer with the original
-module argument and adjusts arguments using its fabric. Method names are interned
-in the importing fabric, so imports also work across fabrics. The original
-module's fabric must remain alive. An unavailable method returns -1 before
-argument adjustment; a registered callback must return a nonnegative result
-count or throw.
-Self-imports are rejected. Requiring sources to be finalized before importing,
-and disallowing imports into finalized modules, also prevents indirect cycles.
+`NativeModule` registers native methods and prototypes for LPC use. Its callback
+stack contract, signature and argument rules, imports, lifetime requirements,
+and mount syntax are documented in the [Native Modules](native-modules.md)
+authoring guide. At this level, the key distinction is that methods are C++
+callbacks, while prototypes are factories for registered VM objects.
 
 ### Exceptions
 

@@ -6,7 +6,9 @@ commands below from the repository root.
 See [lpcvm.md](lpcvm.md) for the object and value model and runtime class reference,
 and [vm-architecture.md](vm-architecture.md) for the stack machine, bytecode, and
 sandbox architecture. See [lpc-language.md](lpc-language.md) for the language
-and compiler outline currently under development.
+and compiler outline currently under development. For host extensions, see
+[Native Modules](native-modules.md). The complete documentation map is in
+[docs/README.md](README.md).
 
 ## Build
 

@@ -72,6 +72,8 @@ int example(string module_name) {
 The host registers a named `NativeModule` with `ManagedRuntime::emplace_object`.
 Its methods must be registered with `add_method` and `finalize_methods` before
 calling them. Module names use the fabric's object-table namespace verbatim.
+See [Native Modules](native-modules.md) for the callback stack contract,
+signature setup, imports, prototypes, registration, and ownership rules.
 
 `mount` evaluates its path and binds a nonempty string to a local descriptor;
 it does not look up or retain the registered module. `F_BIND_MOUNT slot` consumes

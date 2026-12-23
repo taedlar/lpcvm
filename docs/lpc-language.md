@@ -115,6 +115,10 @@ cannot be assigned, passed as an argument, or stored in a variable. A mount
 alias can only be established by a `mount` declaration. This makes resource
 dependencies visible to code inspection and policy checks.
 
+Native modules are registered by the host and exposed through these mount
+descriptors. See [Native Modules](native-modules.md) for the C++ authoring
+contract and examples of callable methods and native prototypes.
+
 `call_other` targets an existing object; it does not implicitly load an LPC
 blueprint or invoke the compiler. Loading and binding resources are explicit.
 
