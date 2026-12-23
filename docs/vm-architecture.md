@@ -156,6 +156,8 @@ local mount indices are relative to `mnt0_`. Execution unwinding destroys the
 mount stack and releases its owning string references. Local descriptors bind
 module names; resource calls acquire the current module separately (see
 [Function Calling](vm-function-call.md#function-local-native-mounts)).
+For the native callback and prototype contracts, see
+[Native Modules](native-modules.md).
 
 Compiled function bodies begin with `F_ADJUST_ARGS`, whose operand is the formal
 parameter count. It pads missing arguments with void values and discards surplus
