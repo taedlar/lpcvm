@@ -12,6 +12,54 @@
 
 using namespace lpcvm;
 
+namespace {
+ManagedRuntime::MaintenanceClock::time_point next_maintenance(
+    ManagedRuntime::MaintenanceClock::time_point now,
+    ManagedRuntime::MaintenanceClock::duration interval) {
+    using Clock = ManagedRuntime::MaintenanceClock;
+    return now > Clock::time_point::max() - interval
+        ? Clock::time_point::max() : now + interval;
+}
+}
+
+void Sandbox::configure_maintenance(const MaintenanceIntervals& intervals,
+                                    MaintenanceClock::time_point now) {
+    if (maintaining_)
+        throw std::logic_error("Cannot configure maintenance during maintenance");
+    for (const auto& interval : {intervals.garbage_collection, intervals.shared_string_sweep,
+                                 intervals.buffer_trim}) {
+        if (interval && *interval <= MaintenanceClock::duration::zero())
+            throw std::invalid_argument("Maintenance intervals must be positive");
+    }
+    const auto configure = [now](MaintenanceTask& task, auto interval) {
+        task.interval = interval;
+        if (interval)
+            task.deadline = next_maintenance(now, *interval);
+    };
+    configure(garbage_collection_, intervals.garbage_collection);
+    configure(shared_string_sweep_, intervals.shared_string_sweep);
+    configure(buffer_trim_, intervals.buffer_trim);
+}
+
+void Sandbox::maintain(MaintenanceClock::time_point now) {
+    if (maintaining_)
+        throw std::logic_error("Reentrant maintenance");
+    struct MaintenanceGuard {
+        bool& active;
+        explicit MaintenanceGuard(bool& value) : active(value) { active = true; }
+        ~MaintenanceGuard() { active = false; }
+    } guard(maintaining_);
+    const auto run = [now](MaintenanceTask& task, auto operation) {
+        if (task.interval && now >= task.deadline) {
+            operation();
+            task.deadline = next_maintenance(now, *task.interval);
+        }
+    };
+    run(garbage_collection_, [this] { collect_garbage(); });
+    run(shared_string_sweep_, [this] { sweep_shared_strings(); });
+    run(buffer_trim_, [this] { trim_buffer_pool(); });
+}
+
 // Clone suffixes belong to the object name, not the source extension.
 static std::string object_key(PathType local_path) {
     auto filename = local_path.filename().generic_string();

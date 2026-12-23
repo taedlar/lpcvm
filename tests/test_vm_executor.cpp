@@ -13,7 +13,227 @@
 #include "vm_sandbox.hpp"
 #include <cstdint>
 #include <limits>
+#include <thread>
 #include <gtest/gtest.h>
+
+namespace {
+void append_noop_instructions(std::vector<uint8_t>& bytecode, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+        bytecode.push_back(F_PUSH_N);
+        bytecode.push_back(0);
+    }
+}
+}
+
+TEST(VMExecutorTest, MaintenanceRequestIsServicedDuringExecution) {
+    struct Runtime : ManagedRuntime {
+        std::atomic<bool> ready{false};
+        std::atomic<bool> signaled{false};
+        lpcvm::DataStack* stack = nullptr;
+        std::size_t second_stack_size = 0;
+        int calls = 0;
+        void maintain(MaintenanceClock::time_point) override {
+            ++calls;
+            collect_garbage();
+            if (calls == 1) {
+                ready.store(true, std::memory_order_release);
+                while (!signaled.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+            } else
+                second_stack_size = stack->size();
+        }
+    };
+    auto fabric = std::make_shared<Runtime>();
+    auto live = fabric->make_container<LpcArrayRef>(1);
+    (*live)[0].value = int32_t{42};
+    lpcvm::Handle<LpcArray, LpcArrayRef> live_handle(live);
+    auto garbage = fabric->make_container<LpcArrayRef>(1);
+    (*garbage)[0].value = garbage;
+    lpcvm::Handle<LpcArray, LpcArrayRef> garbage_handle(garbage);
+    garbage.reset();
+    lpcvm::DataStack stack;
+    stack.push(live);
+    live.reset();
+    fabric->stack = &stack;
+    lpcvm::ReturnStack control;
+    std::vector<uint8_t> bytecode;
+    append_noop_instructions(bytecode, 1023);
+    bytecode.insert(bytecode.end(), {F_PUSH_N, 1, F_POP_N, 1, F_RETURN, 1});
+    lpcvm::Execution code(fabric);
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    fabric->request_maintenance();
+    std::jthread timer([&](std::stop_token stop) {
+        while (!fabric->ready.load(std::memory_order_acquire)) {
+            if (stop.stop_requested())
+                return;
+            std::this_thread::yield();
+        }
+        fabric->request_maintenance();
+        fabric->signaled.store(true, std::memory_order_release);
+    });
+    const int result = code.execute(control, stack, 1);
+    timer.join();
+    EXPECT_EQ(result, 1);
+    EXPECT_EQ(fabric->calls, 2);
+    EXPECT_EQ(fabric->second_stack_size, 2u);
+    EXPECT_FALSE(fabric->maintenance_requested());
+    EXPECT_TRUE(garbage_handle.expired());
+    ASSERT_FALSE(live_handle.expired());
+    EXPECT_EQ(std::get<int32_t>((*std::get<LpcArrayRef>(stack.top()))[0].value), 42);
+}
+
+TEST(VMExecutorTest, MaintenanceFailureEscapesLpcCatchAndRemainsPending) {
+    struct Runtime : ManagedRuntime {
+        int calls = 0;
+        void maintain(MaintenanceClock::time_point) override {
+            if (++calls == 1)
+                request_maintenance();
+            else if (calls == 2)
+                throw std::logic_error("maintenance failure");
+        }
+    };
+    auto fabric = std::make_shared<Runtime>();
+    std::vector<uint8_t> bytecode;
+    append_noop_instructions(bytecode, 1023);
+    bytecode.insert(bytecode.end(), {
+        F_CATCH_BEGIN, 2, F_PUSH_N, 0, F_CATCH_END, 0, F_RETURN, 0
+    });
+    lpcvm::Execution code(fabric);
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    fabric->request_maintenance();
+    EXPECT_THROW(code.execute(control, stack), std::logic_error);
+    EXPECT_TRUE(fabric->maintenance_requested());
+    fabric->service_maintenance_request();
+    EXPECT_FALSE(fabric->maintenance_requested());
+    EXPECT_EQ(fabric->calls, 3);
+}
+
+TEST(VMExecutorTest, MaintenanceWaitsForExtendedInstruction) {
+    struct Runtime : ManagedRuntime {
+        lpcvm::DataStack* stack = nullptr;
+        std::size_t observed = 0;
+        int calls = 0;
+        void maintain(MaintenanceClock::time_point) override {
+            if (++calls == 1)
+                request_maintenance();
+            else
+                observed = stack->size();
+        }
+    };
+    auto fabric = std::make_shared<Runtime>();
+    std::vector<uint8_t> bytecode;
+    append_noop_instructions(bytecode, 1023);
+    bytecode.insert(bytecode.end(), {
+        F_EXTENDED_ARG, 1, F_PUSH_N, 0,
+        F_EXTENDED_ARG, 1, F_POP_N, 0, F_RETURN, 0
+    });
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    fabric->stack = &stack;
+    lpcvm::Execution code(fabric);
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    fabric->request_maintenance();
+    EXPECT_EQ(code.execute(control, stack), 0);
+    EXPECT_EQ(fabric->calls, 2);
+    EXPECT_EQ(fabric->observed, 256u);
+    EXPECT_TRUE(stack.empty());
+}
+
+TEST(VMExecutorTest, MaintenanceIsDeferredDuringNestedExecution) {
+    struct Runtime : ManagedRuntime {
+        int calls = 0;
+        int calls_after_nested = 0;
+        void maintain(MaintenanceClock::time_point) override {
+            if (++calls != 1)
+                return;
+            request_maintenance();
+            const uint8_t bytecode[] = {F_RETURN, 0};
+            lpcvm::Execution nested(shared_from_this());
+            nested.binding(shared_from_this(), bytecode, sizeof(bytecode));
+            lpcvm::DataStack stack;
+            lpcvm::ReturnStack control;
+            nested.execute(control, stack);
+            calls_after_nested = calls;
+        }
+    };
+    auto fabric = std::make_shared<Runtime>();
+    std::vector<uint8_t> bytecode;
+    append_noop_instructions(bytecode, 1024);
+    bytecode.insert(bytecode.end(), {F_RETURN, 0});
+    lpcvm::Execution code(fabric);
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    fabric->request_maintenance();
+    EXPECT_EQ(code.execute(control, stack), 0);
+    EXPECT_EQ(fabric->calls_after_nested, 1);
+    EXPECT_EQ(fabric->calls, 2);
+}
+
+TEST(VMExecutorTest, MaintenanceChecksEntryAndInstructionWindow) {
+    struct Runtime : ManagedRuntime {
+        int calls = 0;
+        void maintain(MaintenanceClock::time_point) override {
+            if (++calls == 1)
+                request_maintenance();
+        }
+    };
+    auto fabric = std::make_shared<Runtime>();
+    std::vector<uint8_t> bytecode;
+    append_noop_instructions(bytecode, 1022);
+    bytecode.insert(bytecode.end(), {F_RETURN, 0});
+    lpcvm::Execution code(fabric);
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    fabric->request_maintenance();
+    EXPECT_EQ(code.execute(control, stack), 0);
+    EXPECT_EQ(fabric->calls, 1);
+    EXPECT_TRUE(fabric->maintenance_requested());
+
+    lpcvm::Execution empty(fabric);
+    EXPECT_EQ(empty.execute(control, stack), 0);
+    EXPECT_EQ(fabric->calls, 2);
+    EXPECT_FALSE(fabric->maintenance_requested());
+
+    fabric->calls = 0;
+    bytecode.insert(bytecode.end() - 2, {F_PUSH_N, 0});
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    fabric->request_maintenance();
+    EXPECT_EQ(code.execute(control, stack), 0);
+    EXPECT_EQ(fabric->calls, 2);
+    EXPECT_FALSE(fabric->maintenance_requested());
+}
+
+TEST(VMExecutorTest, MaintenanceWindowRepeats) {
+    struct Runtime : ManagedRuntime {
+        lpcvm::DataStack* stack = nullptr;
+        std::size_t last_stack_size = 0;
+        int calls = 0;
+        void maintain(MaintenanceClock::time_point) override {
+            ++calls;
+            last_stack_size = stack->size();
+            if (calls < 3)
+                request_maintenance();
+        }
+    };
+    auto fabric = std::make_shared<Runtime>();
+    std::vector<uint8_t> bytecode;
+    append_noop_instructions(bytecode, 2047);
+    bytecode.insert(bytecode.end(), {F_PUSH_N, 1, F_POP_N, 1, F_RETURN, 0});
+    lpcvm::Execution code(fabric);
+    code.binding(fabric, bytecode.data(), bytecode.size());
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    fabric->stack = &stack;
+    fabric->request_maintenance();
+    EXPECT_EQ(code.execute(control, stack), 0);
+    EXPECT_EQ(fabric->calls, 3);
+    EXPECT_EQ(fabric->last_stack_size, 1u);
+    EXPECT_FALSE(fabric->maintenance_requested());
+}
 
 TEST(VMExecutorTest, DefaultExecutionIsEmpty) {
     lpcvm::Execution code;

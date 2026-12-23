@@ -76,6 +76,56 @@ free buffers larger than 64 KiB rather than recycling them.
 frees recycled buffers. Live buffers retain the pool and may outlive the
 runtime. Buffers released after the runtime is destroyed are freed directly.
 
+### Scheduled maintenance
+
+The host owns the timer and the runtime's thread confinement. `ManagedRuntime::maintain(now)`
+is a virtual no-op by default. It may be called directly on the owning thread
+at a safe point, when the runtime's container graph is not being mutated.
+`now` is a `std::chrono::steady_clock::time_point` and defaults to the current
+steady clock time.
+
+Alternatively, a timer on any thread can call `request_maintenance()`. The
+runtime must remain alive until the timer is stopped and all callbacks finish.
+This only sets an atomic flag; it does not publish other data or perform any
+resource operations. Requests coalesce. The executor checks for a pending
+request at entry and after every 1,024 completed logical bytecode instructions,
+calling `maintain()` on the execution thread. A request can remain pending if
+execution ends before the next check. A host may also call
+`service_maintenance_request()` at its own safe point, for example while the
+executor is idle. Calling `maintain()` directly does not consume a pending
+request.
+
+Maintenance never runs concurrently with bytecode execution. The executor
+defers servicing requests during nested execution, which can have an outer native
+operation in progress. A long-running opcode or native call cannot be interrupted,
+and an idle executor cannot service requests. This is a synchronous checkpoint,
+not suspension back to the host event loop. Failures propagate to the host
+without entering LPC exception handlers; the request remains pending for retry.
+An exception aborts the current execution rather than suspending it for retry.
+Overrides of `maintain()` must obey the same safe-point and ownership rules.
+
+`Sandbox::configure_maintenance()` enables independent positive intervals for
+garbage collection, shared-string sweeping, and buffer trimming; `std::nullopt`
+disables a task. All tasks are disabled initially. Configuration starts each
+deadline at `now + interval`; reconfiguration restarts deadlines. At each
+maintenance call, due tasks run once in that order, and their next deadline is
+the supplied `now + interval`. Missed intervals are coalesced. A failed task
+and subsequent tasks remain due; successful earlier tasks keep their new
+deadlines. Configuration validates all intervals before changing them.
+Both configuration and direct maintenance must run on the owning thread, and
+reentrant sandbox maintenance is rejected. The host must arrange timer requests
+often enough for the desired scheduling precision.
+
+```cpp
+using namespace std::chrono_literals;
+auto sandbox = std::make_shared<lpcvm::Sandbox>(root);
+sandbox->configure_maintenance({30s, 60s, std::nullopt});
+// In the host's timer callback (the host guarantees sandbox remains alive):
+sandbox->request_maintenance();
+// On the owning thread, when idle:
+sandbox->service_maintenance_request();
+```
+
 The object table holds strong references to all registered LPC objects and maps
 their unique names to references. `emplace_object()` registers or updates an object
 using its own name, `find_object()` retrieves a registered object by name, and `destruct_object()`

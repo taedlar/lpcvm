@@ -194,7 +194,18 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
 
     // Keep the opcode address separate from pc, which advances over operands and jumps.
     const uint8_t* instruction_pc = start_;
+    bool maintenance_failed = false;
+    constexpr std::size_t maintenance_check_interval = 1024;
+    std::size_t instructions_until_maintenance_check = maintenance_check_interval;
+    const auto check_maintenance = [&] {
+        if (depth == 1 && fabric_ && fabric_->maintenance_requested()) {
+            maintenance_failed = true;
+            fabric_->service_maintenance_request();
+            maintenance_failed = false;
+        }
+    };
     try {
+        check_maintenance();
         if (!length() || start_ >= end_) {
             stack.pop_n(num_args);
             return 0; // No bytecode to execute
@@ -215,19 +226,23 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 ALL_OPCODES(AS_LABEL) \
             }; \
             for (int i = Opcode::INVALID_VALUE; i < 256; ++i) { dispatch_table[i] = &&invalid_opcode; } \
-            if (entry_ready) { VM_DISPATCH_ENTRY(); } else { VM_DISPATCH(); }
+            goto vm_dispatch_extended; \
+        vm_dispatch: \
+            VM_PERIODIC_MAINTENANCE_CHECK(); \
+        vm_dispatch_extended: \
+            if (pc < end_) { instruction_pc = pc; goto *dispatch_table[*pc++]; } else { pc = nullptr; goto do_F_RETURN; }
         #define VM_LOOP_END()
         #define VM_HANDLER(op) do_##op:
         #define VM_DISPATCH() \
             extended_arg = 0; \
             entry_ready = false; \
-            if (pc < end_) { instruction_pc = pc; goto *dispatch_table[*pc++]; } else { pc = nullptr; goto do_F_RETURN; }
+            goto vm_dispatch;
         #define VM_DISPATCH_ENTRY() \
             extended_arg = 0; \
             entry_ready = true; \
-            if (pc < end_) { instruction_pc = pc; goto *dispatch_table[*pc++]; } else { pc = nullptr; goto do_F_RETURN; }
+            goto vm_dispatch;
         #define VM_DISPATCH_EXTENDED() \
-            if (pc < end_) { instruction_pc = pc; goto *dispatch_table[*pc++]; } else { pc = nullptr; goto do_F_RETURN; }
+            goto vm_dispatch_extended;
 #else
         // Computed goto is not supported, using switch-case instead
         #define VM_LOOP_START() \
@@ -240,6 +255,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 default: \
                     goto invalid_opcode; \
                 } \
+                if (!extended_dispatch) { VM_PERIODIC_MAINTENANCE_CHECK(); } \
                 if (pc >= end_) \
                     pc = &force_return[0]; \
             } while (true);
@@ -247,14 +263,22 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
         #define VM_DISPATCH() \
             extended_arg = 0; \
             entry_ready = false; \
+            extended_dispatch = false; \
             break;
         #define VM_DISPATCH_ENTRY() \
             extended_arg = 0; \
             entry_ready = true; \
+            extended_dispatch = false; \
             break;
         #define VM_DISPATCH_EXTENDED() \
+            extended_dispatch = true; \
             break;
 #endif
+        #define VM_PERIODIC_MAINTENANCE_CHECK() \
+            if (--instructions_until_maintenance_check == 0) { \
+                instructions_until_maintenance_check = maintenance_check_interval; \
+                check_maintenance(); \
+            }
 
         if (stack.size() < num_args)
             throw std::runtime_error("Not enough arguments on the stack");
@@ -266,6 +290,9 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
         uint32_t extended_arg = 0; // holds the extended argument for the next opcode (CPython style)
         uint32_t oparg; // holds the extendable argument for the current opcode
         bool entry_ready = true;
+#if !VM_HAS_COMPUTED_GOTO
+        bool extended_dispatch = false;
+#endif
         bool entry_keywords = has_keywords;
         SValue result;
         std::string string_accumulator;
@@ -1259,6 +1286,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             using_contexts.resize(using_base); // release this call's lexical using contexts
             if (control.size() == entry_frame) {
                 // we are done with the VM execution, now return to C++ caller.
+                VM_PERIODIC_MAINTENANCE_CHECK();
                 return oparg;
             }
             pc = control.top().pc;
@@ -1476,6 +1504,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
         throw std::runtime_error("Invalid opcode");
 
         } catch (...) {
+            if (maintenance_failed)
+                throw;
             if (catches.empty())
                 throw;
             auto frame = std::move(catches.back());
@@ -1507,6 +1537,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
     } catch (const std::bad_alloc&) {
         throw;
     } catch (...) {
+        if (maintenance_failed)
+            throw;
         if (depth == 1 && fabric_ && fabric_->get_master()) {
             try {
                 auto party = obj_ref_;
@@ -1523,5 +1555,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
 #undef VM_LOOP_END
 #undef VM_HANDLER
 #undef VM_DISPATCH
+#undef VM_DISPATCH_ENTRY
+#undef VM_DISPATCH_EXTENDED
+#undef VM_PERIODIC_MAINTENANCE_CHECK
 #undef VM_HAS_COMPUTED_GOTO
 } // Execution::execute()
