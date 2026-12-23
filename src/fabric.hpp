@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #pragma once
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -30,6 +32,26 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
     ManagedRuntime(ManagedRuntime&&) = delete;
     ManagedRuntime& operator=(ManagedRuntime&&) = delete;
     virtual ~ManagedRuntime();
+
+    using MaintenanceClock = std::chrono::steady_clock;
+
+    /** Request maintenance from any thread. The runtime must remain alive. */
+    void request_maintenance() noexcept {
+        maintenance_requested_.store(true, std::memory_order_relaxed);
+    }
+
+    /**
+     * Run maintenance on the owning thread while the runtime is not being
+     * mutated. The base runtime does nothing. Direct calls do not consume a
+     * pending request.
+     */
+    virtual void maintain(MaintenanceClock::time_point = MaintenanceClock::now()) {}
+
+    bool maintenance_requested() const noexcept {
+        return maintenance_requested_.load(std::memory_order_relaxed);
+    }
+    /** Service a pending request at an owning-thread safe point. */
+    void service_maintenance_request();
 
     /**
      * Set the policy module for the fabric. The policy module defines
@@ -173,6 +195,7 @@ protected:
     static LpcStringRef allocate_shared_string(std::string_view value);
 
 private:
+    std::atomic<bool> maintenance_requested_{false};
     lpcvm::ObjectRef master_; // the policy module defining rules and permissions for the fabric
     ObjectTable named_collection_; // named references to lpcvm::Object instances (owned by the fabric)
 

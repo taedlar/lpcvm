@@ -50,6 +50,115 @@ protected:
 };
 }
 
+TEST(SandboxMaintenanceTest, RunsEnabledTasksAtTheirDeadlines) {
+    using Clock = ManagedRuntime::MaintenanceClock;
+    using namespace std::chrono_literals;
+    Sandbox sandbox(".");
+    const Clock::time_point start{};
+    auto garbage = sandbox.make_container<LpcArrayRef>(2);
+    lpcvm::Handle<LpcArray, LpcArrayRef> weak(garbage);
+    (*garbage)[0].value = garbage;
+    (*garbage)[1].value = sandbox.make_shared_string("garbage payload");
+    garbage.reset();
+    { auto buffer = sandbox.make_buffer(); }
+
+    sandbox.maintain(start + 100s);
+    EXPECT_FALSE(weak.expired());
+    sandbox.configure_maintenance({1s, 2s, 3s}, start);
+    sandbox.maintain(start + 999ms);
+    EXPECT_FALSE(weak.expired());
+    sandbox.maintain(start + 1s);
+    EXPECT_TRUE(weak.expired());
+    EXPECT_TRUE(sandbox.find_shared_string("garbage payload"));
+    sandbox.maintain(start + 2s);
+    EXPECT_FALSE(sandbox.find_shared_string("garbage payload"));
+    EXPECT_EQ(sandbox.buffer_pool_stats().small_buffers, 1u);
+    sandbox.maintain(start + 3s);
+    EXPECT_EQ(sandbox.buffer_pool_stats().small_buffers, 0u);
+}
+
+TEST(SandboxMaintenanceTest, ValidatesIntervalsAndRetriesFailedTasks) {
+    using Clock = ManagedRuntime::MaintenanceClock;
+    using namespace std::chrono_literals;
+    struct FailingSandbox : Sandbox {
+        using Sandbox::Sandbox;
+        int sweeps = 0;
+        std::size_t sweep_shared_strings() override {
+            if (++sweeps == 1)
+                throw std::runtime_error("sweep failed");
+            return Sandbox::sweep_shared_strings();
+        }
+    } sandbox(".");
+    const Clock::time_point start{};
+    sandbox.configure_maintenance({std::nullopt, 1s, std::nullopt}, start);
+    EXPECT_THROW(sandbox.configure_maintenance({1s, 0s, std::nullopt}, start),
+                 std::invalid_argument);
+    EXPECT_THROW(sandbox.maintain(start + 1s), std::runtime_error);
+    sandbox.maintain(start + 1s);
+    EXPECT_EQ(sandbox.sweeps, 2);
+    sandbox.maintain(start + 1500ms);
+    EXPECT_EQ(sandbox.sweeps, 2);
+    sandbox.maintain(start + 10s);
+    EXPECT_EQ(sandbox.sweeps, 3);
+    sandbox.maintain(start + 10s);
+    EXPECT_EQ(sandbox.sweeps, 3);
+}
+
+TEST(SandboxMaintenanceTest, SweepsStringsReleasedByCollectionInSamePass) {
+    using Clock = ManagedRuntime::MaintenanceClock;
+    using namespace std::chrono_literals;
+    Sandbox sandbox(".");
+    auto garbage = sandbox.make_container<LpcArrayRef>(2);
+    (*garbage)[0].value = garbage;
+    (*garbage)[1].value = sandbox.make_shared_string("released payload");
+    garbage.reset();
+    const Clock::time_point start{};
+    sandbox.configure_maintenance({1s, 1s, std::nullopt}, start);
+    sandbox.maintain(start + 1s);
+    EXPECT_FALSE(sandbox.find_shared_string("released payload"));
+}
+
+TEST(SandboxMaintenanceTest, RejectsReentrantMaintenanceAndRetries) {
+    using Clock = ManagedRuntime::MaintenanceClock;
+    using namespace std::chrono_literals;
+    struct RecursiveSandbox : Sandbox {
+        using Sandbox::Sandbox;
+        bool recurse = true;
+        int sweeps = 0;
+        std::size_t sweep_shared_strings() override {
+            ++sweeps;
+            if (recurse)
+                maintain(Clock::time_point{} + 1s);
+            return Sandbox::sweep_shared_strings();
+        }
+    } sandbox(".");
+    sandbox.configure_maintenance({std::nullopt, 1s, std::nullopt}, Clock::time_point{});
+    EXPECT_THROW(sandbox.maintain(Clock::time_point{} + 1s), std::logic_error);
+    sandbox.recurse = false;
+    sandbox.maintain(Clock::time_point{} + 1s);
+    EXPECT_EQ(sandbox.sweeps, 2);
+}
+
+TEST(SandboxMaintenanceTest, ExecutorServicesSandboxRequest) {
+    using namespace std::chrono_literals;
+    auto sandbox = std::make_shared<Sandbox>(".");
+    auto garbage = sandbox->make_container<LpcArrayRef>(1);
+    (*garbage)[0].value = garbage;
+    lpcvm::Handle<LpcArray, LpcArrayRef> weak(garbage);
+    garbage.reset();
+    sandbox->configure_maintenance({1s, std::nullopt, std::nullopt},
+                                   ManagedRuntime::MaintenanceClock::now() - 2s);
+    sandbox->request_maintenance();
+    const uint8_t bytecode[] = {F_RETURN, 0};
+    Execution code(sandbox);
+    code.binding(sandbox, bytecode, sizeof(bytecode));
+    DataStack stack;
+    ReturnStack control;
+    EXPECT_EQ(code.execute(control, stack), 0);
+    EXPECT_TRUE(weak.expired());
+    EXPECT_FALSE(sandbox->maintenance_requested());
+}
+
 TEST_F(SandboxFileTest, RuntimeSearchUsesDirectoryOrderAndCanonicalPaths) {
     ManagedRuntime runtime;
     std::ofstream(root / "player.lpc") << "root";

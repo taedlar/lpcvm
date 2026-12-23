@@ -5,6 +5,17 @@
 #include "fabric.hpp"
 #include <algorithm>
 
+void ManagedRuntime::service_maintenance_request() {
+    if (!maintenance_requested_.exchange(false, std::memory_order_relaxed))
+        return;
+    try {
+        maintain(MaintenanceClock::now());
+    } catch (...) {
+        request_maintenance();
+        throw;
+    }
+}
+
 std::shared_ptr<ObjectClass> ManagedRuntime::resolve_inheritance(std::string_view name) {
     const auto object = find_object(name).lock();
     const auto* blueprint = object ? dynamic_cast<LpcObject*>(&**object) : nullptr;

@@ -14,6 +14,18 @@ public:
     Sandbox(const PathType &mudlib_root)
         : mudlib_root_(mudlib_root) {}
 
+    struct MaintenanceIntervals {
+        std::optional<MaintenanceClock::duration> garbage_collection;
+        std::optional<MaintenanceClock::duration> shared_string_sweep;
+        std::optional<MaintenanceClock::duration> buffer_trim;
+    };
+
+    // Disabled intervals are nullopt. Enabled intervals must be positive.
+    // Reconfiguration restarts their deadlines from now.
+    void configure_maintenance(const MaintenanceIntervals& intervals,
+                               MaintenanceClock::time_point now = MaintenanceClock::now());
+    void maintain(MaintenanceClock::time_point now = MaintenanceClock::now()) override;
+
     // Paths (including /absolute paths) are relative to the mudlib root.
     // The path must exist, including for write modes.
     // Returns nullptr and sets errno on failure. Symlinks must resolve inside
@@ -56,6 +68,14 @@ public:
     std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name) override;
 
 private:
+    struct MaintenanceTask {
+        std::optional<MaintenanceClock::duration> interval;
+        MaintenanceClock::time_point deadline;
+    };
+    MaintenanceTask garbage_collection_;
+    MaintenanceTask shared_string_sweep_;
+    MaintenanceTask buffer_trim_;
+    bool maintaining_ = false;
     PathType mudlib_root_;
     std::vector<PathType> loading_blueprints_;
 };
