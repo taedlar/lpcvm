@@ -1,0 +1,5 @@
+mount ("bench" => Bench);
+
+int work000(int value) {
+    return Bench::echo000(value);
+}

@@ -1,0 +1,5 @@
+mount ("bench");
+
+int work000(int value) {
+    return ::echo000(value);
+}

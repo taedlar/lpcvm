@@ -743,6 +743,7 @@ TEST(LpcCompilerTest, MultipleFunctionBytecodeRanges) {
     ASSERT_TRUE(prog->lookup_method("second", &second));
     EXPECT_EQ(first.length(), 6);
     EXPECT_EQ(second.length(), 6);
+    EXPECT_EQ(prog->bytecode_size(), 12u);
     EXPECT_FALSE(prog->lookup_method("missing", nullptr));
 
     lpcvm::ReturnStack control;

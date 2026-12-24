@@ -37,6 +37,7 @@ public:
     const std::vector<std::string>& variable_names() const { return variable_names_; }
 
     const uint8_t* bytecode() const { return bytecode_.data(); }
+    std::size_t bytecode_size() const { return bytecode_.size(); }
     const ConstPool* const_pool() const { return const_pool_.get(); }
 
     struct SourceLocation {

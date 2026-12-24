@@ -1,0 +1,16 @@
+int score(int value) {
+    return value * 3 + 7;
+}
+
+int work000(int limit) {
+    int total = 0;
+    int i = 0;
+    while (i < limit) {
+        if (i % 2 == 0)
+            total += score(i);
+        else
+            total -= i;
+        i = i + 1;
+    }
+    return total;
+}

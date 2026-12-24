@@ -1,0 +1,7 @@
+#define STEP(x) ((x) * 3 + 7)
+
+int work000(int value) {
+    int a = STEP(value);
+    int b = STEP(a);
+    return STEP(b) + STEP(a);
+}

@@ -1,0 +1,3 @@
+string work000(string name) {
+    return "room000" + ": " + name + " enters " + "room000";
+}
