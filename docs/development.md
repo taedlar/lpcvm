@@ -216,6 +216,66 @@ the heap and exclude table buckets, which can remain after sweeping.
   mappings. They do not estimate process RSS. The exit leak scan defaults to
   off. Neither speed nor native sweep timings use this allocator.
 
+### LPC arrays and mappings
+
+~~~bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build-release --target run_bench
+./build-release/benchmarks/run_bench --benchmark_filter='BM_Lpc(Array|Mapping)/' \
+    --benchmark_min_time=0.1s --benchmark_repetitions=5 \
+    --benchmark_out=build-release/containers.json --benchmark_out_format=json
+~~~
+
+The build and access cases call the runtime container APIs directly. Each iteration processes
+all N entries in ascending order with 32-bit integer keys or indices and values.
+Use `items_per_second` for entry throughput. The sizes include 128/129 and
+32768/32769 to expose changes in mapping bucket index width and entry capacity.
+
+- `Build` creates, fills and releases a sized array or an initially empty mapping.
+  `BuildReserved` reserves mapping entry storage up front. Buckets still grow.
+- `Read` sums existing values and `Update` overwrites them. Both reuse a populated
+  container. Mapping `Miss` probes absent keys N through 2N − 1 without inserting.
+
+On Linux with supported GCC or Clang sanitizer allocator hooks, run the heap
+profile separately from timing.
+
+~~~bash
+cmake --build build-release --target profile_containers
+./build-release/benchmarks/profile_containers > build-release/containers.csv
+~~~
+
+Each CSV row covers one build with a pre-existing runtime. Live bytes include
+the managed container and its storage after filling. Peak bytes include temporary
+storage during growth. Allocated bytes and allocation count are cumulative.
+These metrics measure requested heap space and exclude allocator overhead and
+process RSS. The profiler verifies contents and checks that live bytes return
+to baseline on release.
+
+#### Compiled LPC foreach
+
+Run the VM cases alone with the following filter. The separate heap driver
+has the same platform requirements as `profile_containers`.
+
+~~~bash
+./build-release/benchmarks/run_bench --benchmark_filter='BM_Lpc(Array|Mapping)/Foreach' \
+    --benchmark_min_time=0.1s --benchmark_repetitions=5 \
+    --benchmark_out=build-release/foreach.json --benchmark_out_format=json
+cmake --build build-release --target profile_foreach
+./build-release/benchmarks/profile_foreach > build-release/foreach.csv
+~~~
+
+Each case compiles an LPC function taking a prebuilt container as a `mixed`
+argument. `ForeachValue` sums values with `foreach (int v in items) sum += v;`.
+`ForeachIndexValue` (array) and `ForeachKeyValue` (mapping) use
+`foreach (int k, int v in items) sum += k + v;`. Pair cases include the
+extra addition. Compare the same loop form across containers.
+
+One iteration includes the VM call, a full traversal, and checks of the sum
+and stack balance. Compilation, input construction and one warmup call happen
+before measurement. The CSV reports temporary heap usage during one warmed
+call, including the VM's visited-key mapping for mapping traversal. The driver
+checks that the call releases all additional heap storage.
+
 ### Bytecode
 
 ~~~bash
