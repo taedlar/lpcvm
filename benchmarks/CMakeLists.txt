@@ -14,22 +14,23 @@ add_executable(run_bench
     bench_bytecode.cpp
     bench_vm_stack.cpp
     bench_lpc_string.cpp
+    bench_lpc_containers.cpp
     bench_macro_expansion.cpp
     bench_lpc_compiler.cpp
 )
 target_link_libraries(run_bench PRIVATE lpcvm_obj spdlog benchmark::benchmark_main)
 target_compile_definitions(run_bench PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_BINARY_DIR}/fixtures")
 
-function(add_compiler_profile target)
-    add_executable(${target} profile_compiler.cpp)
+function(add_profile target source)
+    add_executable(${target} ${source})
     target_link_libraries(${target} PRIVATE lpcvm_obj)
     target_compile_definitions(${target} PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_BINARY_DIR}/fixtures")
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
-add_compiler_profile(profile_fabric)
+add_profile(profile_fabric profile_compiler.cpp)
 
-# Link the allocator runtime only into the heap driver. The VM and timing
+# Link the allocator runtime only into heap drivers. The VM and timing
 # benchmarks keep their normal compile and link flags.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     include(CheckCXXSourceCompiles)
@@ -44,8 +45,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cla
     ]=] LPC_HAS_ALLOCATOR_HOOKS)
     cmake_pop_check_state()
     if(LPC_HAS_ALLOCATOR_HOOKS)
-        add_compiler_profile(profile_heap)
-        target_compile_definitions(profile_heap PRIVATE LPC_HEAP_PROFILE)
-        target_link_options(profile_heap PRIVATE -fsanitize=address)
+        add_profile(profile_heap profile_compiler.cpp)
+        add_profile(profile_containers profile_containers.cpp)
+        add_profile(profile_foreach profile_foreach.cpp)
+        foreach(target profile_heap profile_containers profile_foreach)
+            target_compile_definitions(${target} PRIVATE LPC_HEAP_PROFILE)
+            target_link_options(${target} PRIVATE -fsanitize=address)
+        endforeach()
     endif()
 endif()
