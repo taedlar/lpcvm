@@ -106,8 +106,10 @@ cmake --build build-release --target run_bench
     --benchmark_out=build-release/compiler.json --benchmark_out_format=json
 ~~~
 
-The suite loads [LPC fixtures](../benchmarks/fixtures) from the
-source tree before timing. Keep `work000` as the final function, starting on
+The [LPC fixtures](../benchmarks/fixtures) accept LF or CRLF line endings.
+CMake prepares copies with LF in the build directory, including headers.
+Rebuild after editing fixtures. Source and header byte counts describe the
+copies used by the compiler. Keep `work000` as the final function, starting on
 its own line. The harness copies that function 1, 16 or 128 times with
 distinct names. Minimal always uses one copy. Mixed and Includes each add
 one shared helper, defined inline or in `score.h`. Macros and Expanded use

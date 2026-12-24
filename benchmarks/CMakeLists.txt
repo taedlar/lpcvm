@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 
+# Normalize build copies so binary fixture reads and compiler #includes see
+# the same input regardless of the checkout's line endings.
+file(GLOB compiler_fixtures RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
+    "fixtures/*.lpc" "fixtures/*.h")
+foreach(fixture IN LISTS compiler_fixtures)
+    configure_file("${fixture}" "${CMAKE_CURRENT_BINARY_DIR}/${fixture}" @ONLY NEWLINE_STYLE LF)
+endforeach()
+
 add_executable(run_bench
     bench_bytecode.hpp
     bench_bytecode.cpp
@@ -10,12 +18,12 @@ add_executable(run_bench
     bench_lpc_compiler.cpp
 )
 target_link_libraries(run_bench PRIVATE lpcvm_obj spdlog benchmark::benchmark_main)
-target_compile_definitions(run_bench PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_compile_definitions(run_bench PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_BINARY_DIR}/fixtures")
 
 function(add_compiler_profile target)
     add_executable(${target} profile_compiler.cpp)
     target_link_libraries(${target} PRIVATE lpcvm_obj)
-    target_compile_definitions(${target} PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+    target_compile_definitions(${target} PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_BINARY_DIR}/fixtures")
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
