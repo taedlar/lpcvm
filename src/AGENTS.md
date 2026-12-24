@@ -21,6 +21,15 @@
 - When implementing source loading, route filesystem access through the supplied fabric.
 - Treat source text as untrusted. Route sensitive operations through the fabric contract in `ManagedRuntime`.
 
+## Compiler performance
+
+Use the [comparison workflow](../docs/development.md#evaluating-a-compiler-change) for changes that can affect compilation, emitted code, or resources held by compiled classes or the fabric. This includes changes to shared VM types and native imports. Skip performance runs for documentation-only changes.
+
+- Before editing, capture a Release baseline for the affected fixtures. Preserve existing user edits and save baseline and candidate reports separately.
+- Use focused benchmarks for local changes and the full compiler suite for shared compilation paths. Rebuild, run relevant correctness tests and repeat the same measurements.
+- Compare end-to-end compile time, emitted size, heap usage and fabric costs. Report benefits and regressions together, including workloads, before and after values, variability and any unavailable measurements.
+- Without a comparable baseline, report observations and avoid claiming a speedup or regression.
+
 ## Bytecode and Runtime Fabric
 
 - Keep bytecode execution language-neutral. High-level policies, including possible LPC master-object hooks, belong at the fabric boundary.

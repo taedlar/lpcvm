@@ -53,6 +53,167 @@ build command and `-C Debug` to the CTest commands.
 
 Benchmarks need `BUILD_TESTING=ON`. Use an optimized `Release` configuration for comparisons.
 
+### Evaluating a compiler change
+
+1. Identify the expected benefit and likely costs. Select the affected cases
+   below plus a general control such as `Mixed`. If the fixtures miss the
+   changed path, add a representative case and use it on both versions.
+2. Before editing, run the [compiler benchmarks](#lpc-compiler) and
+   [profiles](#compiler-heap-and-fabric-profiles) on the starting tree.
+   Record the revision, existing local changes, hardware, toolchain and build
+   flags. Save the JSON and CSV files under a separate baseline directory in
+   the build tree. If edits already exist, use an isolated copy of the
+   intended baseline when available to keep local edits intact.
+3. Rebuild, run relevant correctness tests and repeat on the same idle host
+   with identical flags, fixtures, filters and profiler settings. Run timing
+   and profiling separately. Save candidate reports separately. Check for
+   errors, skipped cases and missing rows before comparing results.
+
+| Changed path | Cases to compare | Additional evidence |
+| --- | --- | --- |
+| General compiler or shared data structures | Full suite, including Minimal and Mixed | Fixed costs and scaling across copy counts |
+| Preprocessor or source loading | Macros vs Expanded, Includes vs Mixed | Preprocess time, file searches and opens |
+| Parsing or emission | Mixed and affected language features | Parse and Generate times, bytecode and constant pool sizes |
+| Inheritance | Inheritance vs Includes | Child and combined bytecode, retained heap |
+| Native imports | NativeUnaliased vs NativeAliased and both Distinct variants | Import count, object lookups, allocation traffic and retained heap |
+| Interning or resource lifetime | RepeatedStrings vs UniqueStrings, Same vs Changing | Peak heap, growth after unload and residual bytes after sweep |
+
+Compare each case to **itself across versions**. Paired fixtures help explain
+differences. For example, use
+`--benchmark_filter='BM_LpcCompiler/(Compile|Generate)/(Mixed|Native[^/]*)/'`
+for native import changes. Keep both Fresh and Reused and all applicable scales.
+When emitted instructions change, also run relevant [VM benchmarks](#bytecode)
+to assess execution cost.
+
+Report median Compile wall time and the interquartile range across seven
+repetitions. Use individual JSON repetitions for quartiles. Rerun noisy or
+borderline results before drawing conclusions. Match profile rows by
+`case,copies,mode,loads` and compare Reused against its Control when interpreting
+sweeps. Report before and after values with units, absolute changes and
+percentages for positive baselines. Include tradeoffs such as faster compilation
+with higher retained memory. State which measurements were unavailable and why.
+
+### LPC compiler
+
+Build and run the compiler suite in Release mode. For end-to-end timings and
+code sizes alone, narrow the filter to `BM_LpcCompiler/Compile/`.
+
+~~~bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build-release --target run_bench
+./build-release/benchmarks/run_bench --benchmark_filter=BM_LpcCompiler \
+    --benchmark_min_time=0.1s --benchmark_repetitions=7 \
+    --benchmark_out=build-release/compiler.json --benchmark_out_format=json
+~~~
+
+The suite loads [LPC fixtures](../benchmarks/fixtures) from the
+source tree before timing. Keep `work000` as the final function, starting on
+its own line. The harness copies that function 1, 16 or 128 times with
+distinct names. Minimal always uses one copy. Mixed and Includes each add
+one shared helper, defined inline or in `score.h`. Macros and Expanded use
+equivalent expressions. UniqueStrings varies `room000` per copy while
+RepeatedStrings keeps it fixed. At one copy these two inputs are identical.
+
+The [Inheritance fixture](../benchmarks/fixtures/inheritance.lpc) calls
+`score()` using the same loop as Includes. The harness compiles `score.h`
+as a separate parent and registers it as `score` before measuring the child.
+Use `--benchmark_filter='BM_LpcCompiler/Compile/(Inheritance|Includes)/'`
+to compare them. For Inheritance, `bytecode_bytes`, function counts, constant
+pool counters and ratios cover only the child. `parent_bytecode_bytes` counts
+the shared helper once and `combined_bytecode_bytes` sums both programs.
+These counters exclude inheritance metadata.
+
+- `Compile` measures compiler construction, configuration, parsing and default
+  code generation. Fabric construction and teardown of the compiler, class
+  and fabric are outside timing. No LPC code executes.
+- `Preprocess` returns text. `Parse` includes preprocessing. `Generate` starts
+  with a newly parsed AST on each iteration. These times overlap.
+- `Fresh` supplies a new runtime for each iteration. `Reused` keeps the
+  runtime from a validation compile. Both use a new compiler each time.
+  Includes measures header access with a warm filesystem cache.
+
+Use the wall-time column for latency. Throughput uses top-level source bytes
+and wall time. Header bytes appear separately. Compile and Generate report
+bytecode length, bytes per function, the bytecode/source ratio, numeric
+constant slots and bytes, and the number of constant pool string references.
+These sizes exclude string payloads, metadata and unused capacity. The harness
+checks expected methods before timing and compares sizes after each emission.
+
+#### Native module mounts
+
+Use `--benchmark_filter=BM_LpcCompiler/Compile/Native` to compare
+[unaliased](../benchmarks/fixtures/native_unaliased.lpc) and
+[aliased](../benchmarks/fixtures/native_aliased.lpc) global mounts. Both
+start with the same registered module exporting 129 one-argument methods.
+The default pair calls `echo000` in every function. The `Distinct` pair
+references one different method per function, leaving at least one unused.
+
+`native_methods` counts distinct references. `native_imports` counts the
+methods imported into the class-owned module in slot 0. Preflight checks its
+exported names and verifies that the aliased case binds the original module
+in slot 1 with slot 0 empty. Inspection runs outside profiling because
+`export_methods()` allocates a copy.
+
+The import table contributes to retained heap, separate from emitted LPC
+bytecode. Compare `retained_bytes` between paired rows for the net difference
+in loaded footprint, including differences in mount slots and constants.
+Compare `allocated_bytes` for temporary and persistent allocation traffic
+and `find_object` for module resolution. Setup and registration are excluded.
+
+#### Compiler heap and fabric profiles
+
+Use the same Release build and fixtures as the speed benchmarks. The two
+drivers write CSV to standard output and return a failure status on validation
+errors. Discard incomplete output. CTest runs both drivers when available.
+
+~~~bash
+cmake --build build-release --target profile_fabric
+./build-release/benchmarks/profile_fabric > build-release/fabric.csv
+# Linux with GCC or Clang and AddressSanitizer allocator hooks
+cmake --build build-release --target profile_heap
+./build-release/benchmarks/profile_heap > build-release/heap.csv
+~~~
+
+Join rows from the same revision by `case,copies,mode,loads`. Each driver emits
+108 rows. Fresh starts with only the required dependencies. For Inheritance,
+the parent stays registered across all checkpoints, including the final
+sweep. Native cases likewise keep the registered source module in the baseline.
+Reused and Control first compile and unload the same program without sweeping.
+Control skips the measured compile to show what sweeping the primed fabric
+alone releases. Same and Changing use independent
+sequences of 1, 10 and 100 compiles on one initially empty fabric. Changing
+updates a fixed-width room name between compiles. Counts and allocation
+totals span the sequence. Program size and the first two checkpoints describe
+the last compile.
+
+| Checkpoint | Live resources |
+| --- | --- |
+| Baseline | Source prepared, runtime prepared and any priming complete |
+| `compiled` | Compiler and compiled class |
+| `retained` | Class after compiler destruction |
+| `unloaded` | Fabric after class release |
+| `clean` | Fabric after one shared-string sweep |
+
+Checkpoint suffixes `_bytes` and `_strings` are signed changes from baseline
+in live heap bytes and interned string allocation bytes, respectively.
+`baseline_strings` gives the absolute starting string bytes. A negative clean
+delta can reflect priming strings reclaimed by the sweep. String bytes overlap
+the heap and exclude table buckets, which can remain after sweeping.
+
+- `profile_fabric` delegates to the normal runtime and counts calls to
+  `make_shared_string`, `find_shared_string`, `file_search`, `file_open` and
+  `find_object`. Interning requests include cache hits. Internal map probes
+  do not call `find_shared_string`. Each row times one sweep in nanoseconds.
+  Repeat the driver and compare medians for timing.
+- `profile_heap` links the AddressSanitizer allocator runtime only into this
+  executable. A startup test checks C allocation, resizing, C++ allocation
+  and releases. The profiler counts successful allocation events, cumulative
+  requested bytes and peak live bytes above baseline on the compiling thread,
+  excluding the sweep. A resize counts its new size. The measurements exclude
+  stack, allocator overhead and unobserved allocations such as direct memory
+  mappings. They do not estimate process RSS. The exit leak scan defaults to
+  off. Neither speed nor native sweep timings use this allocator.
+
 ### Bytecode
 
 ~~~bash

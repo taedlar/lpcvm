@@ -1,0 +1,5 @@
+int work000(int value) {
+    int a = ((value) * 3 + 7);
+    int b = ((a) * 3 + 7);
+    return ((b) * 3 + 7) + ((a) * 3 + 7);
+}
