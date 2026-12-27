@@ -41,6 +41,8 @@ lpcvm::ObjectHandle ManagedRuntime::clone_object(lpcvm::ObjectHandle blueprint) 
 }
 
 ManagedRuntime::~ManagedRuntime() {
+    for (auto& [name, object] : named_collection_)
+        object->clear_containment();
     // External container references can outlive the runtime.
     while (gc_head_) {
         auto* container = gc_head_;
@@ -65,6 +67,9 @@ lpcvm::ObjectHandle ManagedRuntime::emplace_object (lpcvm::ObjectRef obj) {
     if (obj->retain_fabric().get() != this)
         throw std::invalid_argument("Object belongs to another runtime");
 
+    auto existing = mutable_objects().find(name);
+    if (existing != mutable_objects().end() && !(existing->second == obj))
+        existing->second->clear_containment();
     mutable_objects().erase(name); // replace the borrowed key, not just its value
     mutable_objects().emplace(name, obj);
     SPDLOG_INFO("Emplaced object with name: \"{}\"", name);
@@ -76,6 +81,7 @@ void ManagedRuntime::destruct_object (lpcvm::ObjectHandle obj) {
     if (obj_ref != std::nullopt && !(*obj_ref)->name().empty()) {
         auto it = objects().find((*obj_ref)->name());
         if (it != objects().end() && it->second == *obj_ref) {
+            (*obj_ref)->clear_containment();
             mutable_objects().erase(it); // also erase the string_view pointing to the object's name
             SPDLOG_INFO("Destructed object with name: \"{}\"", (*obj_ref)->name());
         }

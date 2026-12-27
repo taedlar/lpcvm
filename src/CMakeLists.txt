@@ -74,11 +74,14 @@ add_library(lpcvm_obj OBJECT
     lpc_container.cpp
     lpc_mapping.cpp
     vm_object.hpp
+    vm_containment.hpp
     fabric.cpp
     native_module.hpp
     native_module.cpp
     fabric_apply.cpp
     fabric_apply.hpp
+    vm_containment.cpp
+    vm_object.cpp
 )
 
 if(WIN32)

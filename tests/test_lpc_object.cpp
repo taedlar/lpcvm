@@ -14,6 +14,166 @@
 
 static_assert(!std::is_copy_constructible_v<ManagedRuntime>);
 
+TEST(ObjectContainmentTest, MovesAndEjectsPreserveInventoryLinks) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto root = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto other = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto a = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto b = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto c = lpcvm::create_shared<lpcvm::Object>(runtime);
+    lpcvm::ObjectHandle hr(root), ho(other), ha(a), hb(b), hc(c);
+
+    ASSERT_TRUE(move_object(ha, hr));
+    ASSERT_TRUE(move_object(hb, hr));
+    ASSERT_TRUE(move_object(hc, hr));
+    ASSERT_TRUE(move_object(ha, hr));
+    EXPECT_EQ(root->get_first_inventory(), hc);
+    EXPECT_EQ(c->get_next_inventory(), hb);
+    EXPECT_EQ(b->get_next_inventory(), ha);
+
+    ASSERT_TRUE(move_object(hb, ho));
+    EXPECT_EQ(c->get_next_inventory(), ha);
+    EXPECT_EQ(b->get_environment(), ho);
+    EXPECT_EQ(other->get_first_inventory(), hb);
+    EXPECT_FALSE(b->get_next_inventory());
+
+    eject_object(hc);
+    EXPECT_EQ(root->get_first_inventory(), ha);
+    EXPECT_FALSE(c->get_environment());
+    EXPECT_FALSE(c->get_next_inventory());
+    eject_object(ha);
+    EXPECT_FALSE(root->get_first_inventory());
+    eject_object(ha);
+    lpcvm::eject_object({});
+}
+
+TEST(ObjectContainmentTest, RejectsInvalidMovesWithoutChangingTheForest) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto foreign_runtime = std::make_shared<ManagedRuntime>();
+    auto root = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto child = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto grandchild = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto foreign = lpcvm::create_shared<lpcvm::Object>(foreign_runtime);
+    lpcvm::ObjectHandle hr(root), hc(child), hg(grandchild), hf(foreign);
+    ASSERT_TRUE(move_object(hc, hr));
+    ASSERT_TRUE(move_object(hg, hc));
+    EXPECT_FALSE(move_object(hr, hr));
+    EXPECT_FALSE(move_object(hr, hg));
+    EXPECT_FALSE(move_object(hc, hf));
+    EXPECT_FALSE(move_object({}, hr));
+    EXPECT_FALSE(move_object(hr, {}));
+    EXPECT_EQ(root->get_first_inventory(), hc);
+    EXPECT_EQ(child->get_environment(), hr);
+    EXPECT_EQ(child->get_first_inventory(), hg);
+    EXPECT_EQ(grandchild->get_environment(), hc);
+    EXPECT_FALSE(foreign->get_first_inventory());
+
+    runtime.reset();
+    EXPECT_FALSE(move_object(hg, hr));
+    EXPECT_EQ(child->get_first_inventory(), hg);
+}
+
+TEST(ObjectContainmentTest, ObjectLifetimeDetachesWeakLinks) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto parent = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto first = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto middle = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto last = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto nested = lpcvm::create_shared<lpcvm::Object>(runtime);
+    lpcvm::ObjectHandle hp(parent), hf(first), hm(middle), hl(last), hn(nested);
+    ASSERT_TRUE(move_object(hl, hp));
+    ASSERT_TRUE(move_object(hm, hp));
+    ASSERT_TRUE(move_object(hf, hp));
+    ASSERT_TRUE(move_object(hn, hm));
+
+    middle.reset();
+    EXPECT_TRUE(hm.expired());
+    EXPECT_EQ(first->get_next_inventory(), hl);
+    EXPECT_FALSE(nested->get_environment());
+    parent.reset();
+    EXPECT_TRUE(hp.expired());
+    EXPECT_FALSE(first->get_environment());
+    EXPECT_FALSE(first->get_next_inventory());
+    EXPECT_FALSE(last->get_environment());
+}
+
+TEST(ObjectContainmentTest, DetachesBeforeDerivedDestructorReleasesChildren) {
+    struct Owner : lpcvm::Object {
+        using Object::Object;
+        lpcvm::ObjectRef retained;
+    };
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto parent = lpcvm::create_shared<Owner>(runtime);
+    auto first = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto second = lpcvm::create_shared<lpcvm::Object>(runtime);
+    lpcvm::ObjectHandle hp(parent), hf(first), hs(second);
+    ASSERT_TRUE(move_object(hs, hp));
+    ASSERT_TRUE(move_object(hf, hp));
+    parent->retained = first;
+    first.reset();
+    parent.reset();
+    EXPECT_TRUE(hf.expired());
+    EXPECT_FALSE(second->get_environment());
+    EXPECT_FALSE(second->get_next_inventory());
+}
+
+TEST(ObjectContainmentTest, RemovalAndReplacementDetachOnlyMatchingObjects) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto parent = LpcObject::create(runtime, "parent", nullptr);
+    auto object = LpcObject::create(runtime, "object", nullptr);
+    auto child = LpcObject::create(runtime, "child", nullptr);
+    auto grandchild = LpcObject::create(runtime, "grandchild", nullptr);
+    auto parent_ref = *parent.lock();
+    auto object_ref = *object.lock();
+    auto child_ref = *child.lock();
+    auto grandchild_ref = *grandchild.lock();
+    ASSERT_TRUE(move_object(object, parent));
+    ASSERT_TRUE(move_object(child, object));
+    ASSERT_TRUE(move_object(grandchild, child));
+
+    runtime->emplace_object(object_ref);
+    EXPECT_EQ(object_ref->get_environment(), parent);
+    auto replacement = LpcObject::create(runtime, "object", nullptr);
+    EXPECT_FALSE(parent_ref->get_first_inventory());
+    EXPECT_FALSE(object_ref->get_environment());
+    EXPECT_FALSE(object_ref->get_first_inventory());
+    EXPECT_FALSE(child_ref->get_environment());
+    EXPECT_EQ(child_ref->get_first_inventory(), grandchild);
+    EXPECT_EQ(grandchild_ref->get_environment(), child);
+
+    ASSERT_TRUE(move_object(object, parent));
+    runtime->destruct_object(object);
+    EXPECT_EQ(object_ref->get_environment(), parent);
+    EXPECT_EQ(runtime->find_object("object"), replacement);
+    ASSERT_TRUE(move_object(child, replacement));
+    auto replacement_ref = *replacement.lock();
+    runtime->destruct_object(replacement);
+    EXPECT_FALSE(replacement_ref->get_first_inventory());
+    EXPECT_FALSE(child_ref->get_environment());
+    EXPECT_EQ(child_ref->get_first_inventory(), grandchild);
+}
+
+TEST(ObjectContainmentTest, FabricDestructionDetachesRegisteredObjects) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto registered = LpcObject::create(runtime, "registered", nullptr);
+    auto retained = *registered.lock();
+    auto root = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto child = lpcvm::create_shared<lpcvm::Object>(runtime);
+    auto unregistered_child = lpcvm::create_shared<lpcvm::Object>(runtime);
+    lpcvm::ObjectHandle hr(root), hc(child), hu(unregistered_child);
+    ASSERT_TRUE(move_object(registered, hr));
+    ASSERT_TRUE(move_object(hc, registered));
+    ASSERT_TRUE(move_object(hu, hc));
+    runtime.reset();
+    EXPECT_FALSE(root->get_first_inventory());
+    EXPECT_FALSE(retained->get_environment());
+    EXPECT_FALSE(retained->get_first_inventory());
+    EXPECT_FALSE(child->get_environment());
+    EXPECT_EQ(child->get_first_inventory(), hu);
+    EXPECT_EQ(unregistered_child->get_environment(), hc);
+    EXPECT_FALSE(move_object(hu, hr));
+}
+
 TEST(LpcSharedPtrTest, DynamicCastRetainsSuccessfulCastsOnly) {
     struct Derived : lpcvm::Object {
         using Object::Object;
