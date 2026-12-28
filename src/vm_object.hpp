@@ -18,6 +18,9 @@ class LpcObject;
 
 namespace lpcvm {
 
+class Object;
+void prepare_object_destruction(Object* object) noexcept;
+
 /**
  * @brief A weak reference to an LPC compound data type managed by SharedPtr.
  *
@@ -216,6 +219,9 @@ private:
 
 template <typename T>
 inline void shared_ptr_destroy(void* obj) noexcept {
+    // Derived destructors can release other objects before Object::~Object runs.
+    if constexpr (std::is_base_of_v<Object, T>)
+        prepare_object_destruction(static_cast<T*>(obj));
     static_cast<T*>(obj)->~T();
 }
 
@@ -434,14 +440,21 @@ private:
 
 class DataStack;
 class ReturnStack;
+class Containment;
+
+class Object;
+using ObjectRef = SharedPtr<Object>;
+using ObjectHandle = Handle<Object, SharedPtr<Object>>;
 
 class Object {
 public:
     using FabricType = ManagedRuntime; // a fabric of substantial resources for executing LPC objects
 
     Object(std::shared_ptr<FabricType> sb)
-        : weak_fabric_(sb) {}
-    virtual ~Object() = default;
+        : weak_fabric_(sb), weave_(nullptr) {}
+    Object(const Object&) = delete;
+    Object& operator=(const Object&) = delete;
+    virtual ~Object();
 
     /**
      * @brief Get the name of the object.
@@ -491,11 +504,31 @@ public:
 
     std::shared_ptr<FabricType> retain_fabric() const noexcept { return weak_fabric_.lock(); }
 
+    ObjectHandle get_environment() const noexcept;
+    ObjectHandle get_first_inventory() const noexcept;
+    ObjectHandle get_next_inventory() const noexcept;
+
+    friend bool move_object(ObjectHandle obj, ObjectHandle env_obj);
+    friend void eject_object(ObjectHandle obj) noexcept;
+    friend void prepare_object_destruction(Object* object) noexcept;
+    friend struct ::ManagedRuntime;
+
 private:
+    void unlink_from_environment() noexcept;
+    void clear_containment() noexcept;
+
     std::weak_ptr<FabricType> weak_fabric_;
+    lpcvm::Containment* weave_; // a weave in the fabric defines where an object is contained or what it contains
 };
 
-using ObjectRef = SharedPtr<Object>;
-using ObjectHandle = Handle<Object, SharedPtr<Object>>;
+/** Move obj into env_obj, rejecting expired handles, different or expired
+ * fabrics, and cycles. Moving into the current environment is a no-op.
+ * Returns false on rejection; allocation failures propagate without changing
+ * the hierarchy. Both objects must be used on their fabric's owning thread.
+ */
+bool move_object(ObjectHandle obj, ObjectHandle env_obj);
+
+/** Make obj a root without changing its own inventory. Expired handles are ignored. */
+void eject_object(ObjectHandle obj) noexcept;
 
 } // namespace lpcvm

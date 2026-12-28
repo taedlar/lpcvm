@@ -202,6 +202,7 @@ in [vm_opcodes.hpp](../src/vm_opcodes.hpp); execution handlers live in
 | Storage | `F_LOAD_LOCAL`, `F_STORE_LOCAL`, `F_LOAD_GLOBAL`, `F_STORE_GLOBAL` | Load a slot or copy the top value into it; stores preserve the top value. |
 | Local buffer | `F_STORE_LOCAL_BUFFER`, `F_STR_FINISH_LOCAL` | Copy the top string, or move the active accumulator, into a fabric-pooled `LpcBuffer` local, reusing an unshared buffer; the stored value is left on the stack. |
 | Operators | `F_UNARY_OP`, `F_BINARY_OP`, `F_MATCH_SCALAR` | Apply an operator or validate and match scalar values. |
+| Containment | `F_ENVIRONMENT`, `F_CONTAINS`, `F_MOVE_OBJECT` | Read an object's environment, test direct membership, or move an object and leave its destination on the stack. Arguments must be zero. |
 | String accumulator | `F_STR_BEGIN`, `F_STR_APPEND`, `F_STR_FINISH` | Consume a string to begin/append a chain, or push its completed temporary result. Arguments must be zero. |
 | Calls | `F_PUSH_FUNC`, `F_CALL`, `F_ADJUST_ARGS`, `F_RETURN` | Select a function, enter and normalize its frame, or return values to the caller. |
 | Branches | `F_JUMP`, `F_JUMP_IF_FALSE`, `F_JUMP_IF_FALSE_OR_POP`, `F_JUMP_IF_TRUE_OR_POP` | Change the program counter, optionally testing or removing the top value. |

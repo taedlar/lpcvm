@@ -155,6 +155,28 @@ names and null fabrics. Objects hold only a weak fabric reference, avoiding an
 ownership cycle with the object table. Unused interned names remain until sweeping
 or fabric destruction.
 
+### Object containment
+
+Objects can form a non-owning containment forest on the owning VM thread.
+`lpcvm::move_object(object, environment)` inserts an object at the front of
+the environment's inventory. It returns false for expired handles, objects
+without the same live fabric, self-containment, or a move into a descendant;
+rejection leaves the hierarchy unchanged. Moving into the current environment
+is a successful no-op. Unregistered objects may participate. Allocation
+failures propagate without changing the hierarchy.
+
+On a retained object, `get_environment()`, `get_first_inventory()`, and
+`get_next_inventory()` return weak handles, or empty handles at the ends of
+the hierarchy. `lpcvm::eject_object(object)` makes an object a root while
+preserving its inventory; ejecting a root or expired handle is a no-op.
+Containment does not extend object lifetimes. Removing a matching object from
+the table or replacing it with a different object detaches it and makes its
+direct children roots, even if it remains alive elsewhere. Actual object
+destruction does the same. Grandchildren remain with their parent. Fabric
+destruction detaches its registered objects. Links exclusively between
+surviving unregistered objects remain until detached or destroyed, but new
+moves are rejected once their fabric expires.
+
 ## Applying fabric policies
 
 `set_master(ObjectRef)` installs a policy object; `get_master()` retrieves it.

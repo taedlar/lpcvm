@@ -307,8 +307,9 @@ public:
     // Exceptions raised during bytecode execution propagate to the caller.
     int call_method(void* func_identity, lpcvm::DataStack* data_stack,
                     lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords = false) override;
-    ObjectState* state() const noexcept { return state_.get(); }
+
     std::shared_ptr<ObjectClass> program() const noexcept { return program_; }
+    ObjectState* state() const noexcept { return state_.get(); }
 
 private:
     template <typename U, typename... Args>
@@ -317,6 +318,6 @@ private:
     LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program); // private ctor: use LpcObject::create() instead
 
     LpcStringRef name_;
-    std::unique_ptr<ObjectState> state_;
     std::shared_ptr<ObjectClass> program_;
+    std::unique_ptr<ObjectState> state_;
 };

@@ -98,6 +98,35 @@ static SValue container_value(const lpcvm::DataStack& stack, std::size_t slot,
     return value;
 }
 
+static void read_environment(lpcvm::DataStack& stack) {
+    const auto* handle = std::get_if<lpcvm::ObjectHandle>(&stack.top());
+    if (!handle)
+        throw std::runtime_error("Environment requires an object handle");
+    const auto object = handle->lock();
+    const auto environment = object ? (*object)->get_environment() : lpcvm::ObjectHandle{};
+    stack.assign(stack.size() - 1, environment);
+}
+
+static void execute_containment(lpcvm::DataStack& stack, bool move) {
+    const auto base = stack.size() - 2;
+    const auto* object = std::get_if<lpcvm::ObjectHandle>(&stack[base + (move ? 1 : 0)]);
+    const auto* environment = std::get_if<lpcvm::ObjectHandle>(&stack[base + (move ? 0 : 1)]);
+    if (!object || !environment)
+        throw std::runtime_error("Containment requires object handles");
+    if (move) {
+        if (!move_object(*object, *environment))
+            throw std::runtime_error("Object move rejected");
+        stack.pop();
+    } else {
+        const auto object_ref = object->lock();
+        const auto environment_ref = environment->lock();
+        const int32_t contained = object_ref && environment_ref &&
+            (*object_ref)->get_environment() == *environment;
+        stack.pop_n(2);
+        stack.push(contained);
+    }
+}
+
 // Both LPC catch and the master receive diagnostics from the failing instruction.
 static LpcMappingRef exception_mapping(ManagedRuntime& fabric, const ObjectClass* prog,
         const uint8_t* instruction_pc, lpcvm::ObjectRef* party = nullptr) {
@@ -1494,6 +1523,32 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 }
                 stack.push(uint32_t{found ? 1u : 0u});
             }
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_ENVIRONMENT) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing environment argument");
+            oparg = (extended_arg << 8) | *pc++;
+            if (oparg)
+                throw std::runtime_error("Invalid environment argument");
+            if (stack.size() <= fp)
+                throw std::runtime_error("Evaluation stack underflow");
+            read_environment(stack);
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_CONTAINS)
+        VM_HANDLER(F_MOVE_OBJECT) {
+            const bool move = pc[-1] == F_MOVE_OBJECT;
+            if (pc >= end_)
+                throw std::runtime_error("Missing containment argument");
+            oparg = (extended_arg << 8) | *pc++;
+            if (oparg)
+                throw std::runtime_error("Invalid containment argument");
+            if (stack.size() < fp || stack.size() - fp < 2)
+                throw std::runtime_error("Evaluation stack underflow");
+            execute_containment(stack, move);
             VM_DISPATCH();
         }
 

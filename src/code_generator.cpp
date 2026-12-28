@@ -58,6 +58,8 @@ static void reject_nested_switch_labels(const ASTNode& node) {
         [&](const AST::ArrayLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
         [&](const AST::MappingLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
         [&](const AST::Index& v) { visit(v.container); visit(v.index); },
+        [&](const AST::Environment& v) { visit(v.object); },
+        [&](const AST::Contains& v) { visit(v.object); visit(v.environment); },
         [&](const AST::Assign& v) { visit(v.lhs); visit(v.rhs); },
         [&](const AST::UnaryOp& v) { visit(v.operand); },
         [&](const AST::BinaryOp& v) { visit(v.lhs); visit(v.rhs); },
@@ -531,6 +533,17 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             set_source_location(expr);
             emit(F_LOAD_INDEX);
         },
+        [&](const AST::Environment& environment) {
+            emit_expression(*environment.object);
+            set_source_location(expr);
+            emit(F_ENVIRONMENT);
+        },
+        [&](const AST::Contains& contains) {
+            emit_expression(*contains.object);
+            emit_operand(*contains.environment, 1);
+            set_source_location(expr);
+            emit(F_CONTAINS);
+        },
         [&](const AST::Assign& assign) {
             if (!assign.lhs != !assign.rhs) { // ++/-- forms have exactly one operand
                 const bool prefix = (assign.arg == oparg::ASSIGN_PREFIX_INC || assign.arg == oparg::ASSIGN_PREFIX_DEC);
@@ -569,6 +582,15 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             }
             if (!assign.lhs)
                 return;
+            if (const auto* environment = std::get_if<AST::Environment>(&assign.lhs->node)) {
+                if (assign.arg != oparg::ASSIGN)
+                    throw std::runtime_error("Unsupported environment assignment operator");
+                emit_expression(*assign.rhs);
+                emit_operand(*environment->object, 1);
+                set_source_location(expr);
+                emit(F_MOVE_OBJECT);
+                return;
+            }
             const auto* var = std::get_if<AST::Variable>(&assign.lhs->node);
             const auto* index = std::get_if<AST::Index>(&assign.lhs->node);
             if (!var && !index)

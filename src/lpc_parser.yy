@@ -148,7 +148,7 @@
 %left '|'
 %left '^'
 %left '&'
-%left L_ORDER '<'
+%left L_ORDER '<' L_IN
 %left L_LSH L_RSH
 %left '+' '-'
 %left '*' '%' '/'
@@ -800,20 +800,24 @@ expr0
         { ASSIGN_AST($$, @$, AST::BinaryOp{oparg::MOD, std::make_unique<ASTNode>(std::move($1)), std::make_unique<ASTNode>(std::move($3))}); }
     | expr0 L_ORDER expr0
         { ASSIGN_AST($$, @$, AST::BinaryOp{$2, std::make_unique<ASTNode>(std::move($1)), std::make_unique<ASTNode>(std::move($3))}); }
+    | expr0 L_IN expr0
+        { ASSIGN_AST($$, @$, AST::Contains{std::make_unique<ASTNode>(std::move($1)), std::make_unique<ASTNode>(std::move($3))}); }
     | L_NOT expr0
         { ASSIGN_AST($$, @$, AST::UnaryOp{oparg::NOT, std::make_unique<ASTNode>(std::move($2))}); }
     | '~' expr0
         { ASSIGN_AST($$, @$, AST::UnaryOp{oparg::BITWISE_NOT, std::make_unique<ASTNode>(std::move($2))}); }
     | '-' expr0 %prec L_NOT
         { ASSIGN_AST($$, @$, AST::UnaryOp{oparg::NEG, std::make_unique<ASTNode>(std::move($2))}); }
-    | expr4
+    | lvalue
     | const_expr
     | aggregation
     ;
 
-// Assignment targets are primary expressions; assignments themselves are expressions.
+// Assignment targets include primary and environment expressions.
 lvalue
     : expr4
+    | '^' lvalue %prec L_NOT
+        { ASSIGN_AST($$, @$, AST::Environment{std::make_unique<ASTNode>(std::move($2))}); }
     ;
 
 expr4

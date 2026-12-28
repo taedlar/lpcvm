@@ -151,7 +151,8 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
      * Returns the handle to the inserted or updated object.
      *
      * The key borrows the object's own name. Replacing an object also replaces
-     * the borrowed key so its lifetime follows the new object.
+     * the borrowed key so its lifetime follows the new object, and detaches
+     * the replaced object and its direct children from containment.
      * @param obj A named object belonging to this runtime.
      * @throws std::invalid_argument If obj is null, has no non-empty name,
      *      or belongs to another runtime. Validation leaves the table unchanged.
@@ -181,7 +182,8 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
     virtual std::shared_ptr<ObjectClass> resolve_inheritance(std::string_view name);
 
     /**
-     * @brief Destruct an object by its handle. Removes it from the runtime's object table.
+     * @brief Remove a matching object from the table and detach it and its
+     * direct children from containment, even if external references retain it.
      */
     virtual void destruct_object (lpcvm::ObjectHandle obj);
 

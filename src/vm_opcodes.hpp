@@ -62,6 +62,9 @@
     X(F_CATCH_BEGIN) \
     X(F_CATCH_END) \
     X(F_DESTRUCT) \
+    X(F_ENVIRONMENT) \
+    X(F_CONTAINS) \
+    X(F_MOVE_OBJECT) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -96,6 +99,10 @@
 /// F_CATCH_END removes the innermost handler in the current frame; its argument is zero.
 /// F_DESTRUCT replaces an object handle on top of the stack with void after
 /// removing the live object from its owning runtime. Expired handles become void.
+/// F_ENVIRONMENT replaces an object handle with its environment handle.
+/// F_CONTAINS consumes [object, environment] and pushes an integer membership result.
+/// F_MOVE_OBJECT consumes [environment, object], moves the object, and leaves the environment.
+/// These containment opcodes require a zero argument and object handles as operands.
 /// F_SWAP exchanges the top two stack values; its argument must be zero.
 /// F_STORE_LOCAL_BUFFER copies the stack-top string into an LpcBuffer local, reusing it when unshared.
 /// F_STR_FINISH_LOCAL moves the accumulator into an LpcBuffer local and pushes the local's reference.

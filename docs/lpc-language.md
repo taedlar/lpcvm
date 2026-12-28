@@ -35,6 +35,18 @@ conditional expressions, and short-circuit logical operators.
 - String `+` concatenates two strings; string `+=` assigns the concatenated
   value to its target. Concatenation preserves embedded NUL bytes.
 
+Prefix `^obj` returns the environment of `obj`, and `^obj = env` moves `obj`
+into `env` and evaluates to `env`. `obj in env` tests direct inventory
+membership. `in` has the same precedence and left associativity as comparison
+operators. Prefix `^` binds more tightly; parenthesize a more complex operand,
+as in `^(condition ? first : second)`. The operands must be object handles.
+An object without an environment, or an expired object, yields an empty handle
+for `^`; membership involving an expired handle is false. Moves reject expired
+handles, different or expired runtimes, and cycles with a runtime error, leaving
+the hierarchy unchanged. Compound assignment and increment are not supported
+for environment expressions. Assignment evaluates `env` before `obj`; `in`
+evaluates `obj` before `env`.
+
 `catch (expression)` and `catch { statements }` evaluate their contents and
 produce integer zero on normal completion. On a runtime exception they produce
 a mapping with `message`, `file`, `function`, `line`, and `column` fields.
