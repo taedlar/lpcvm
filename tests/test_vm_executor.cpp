@@ -287,6 +287,28 @@ TEST(VMExecutorTest, DestructValidatesOperandsAndClearsExpiredHandles) {
     EXPECT_TRUE(std::holds_alternative<std::monostate>(stack.top()));
 }
 
+TEST(VMExecutorTest, ContainmentRejectsMalformedBytecode) {
+    for (const auto opcode : {F_ENVIRONMENT, F_CONTAINS, F_MOVE_OBJECT}) {
+        const uint8_t count = opcode == F_ENVIRONMENT ? 1 : 2;
+        for (const std::vector<uint8_t>& bytecode : {
+            std::vector<uint8_t>{static_cast<uint8_t>(opcode)},
+            std::vector<uint8_t>{static_cast<uint8_t>(opcode), 0},
+            std::vector<uint8_t>{F_PUSH_N, static_cast<uint8_t>(count - 1), static_cast<uint8_t>(opcode), 0},
+            std::vector<uint8_t>{F_PUSH_N, count, static_cast<uint8_t>(opcode), 1},
+            std::vector<uint8_t>{F_PUSH_N, count, static_cast<uint8_t>(opcode), 0},
+            std::vector<uint8_t>{F_PUSH_N, count, F_EXTENDED_ARG, 1, static_cast<uint8_t>(opcode), 0}
+        }) {
+            SCOPED_TRACE(opcode);
+            lpcvm::Execution code(bytecode.data(), bytecode.size());
+            lpcvm::ReturnStack control;
+            lpcvm::DataStack stack;
+            stack.push(int32_t{123});
+            EXPECT_THROW(code.execute(control, stack), std::runtime_error);
+            EXPECT_EQ(std::get<int32_t>(stack[0]), 123);
+        }
+    }
+}
+
 TEST(VMExecutorTest, IterationRejectsMalformedBytecode) {
     auto fabric = std::make_shared<ManagedRuntime>();
     for (const std::vector<uint8_t>& bytecode : {

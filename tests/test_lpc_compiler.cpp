@@ -167,6 +167,159 @@ TEST(CodeGeneratorTest, LocalStringBufferEmission) {
     }
 }
 
+TEST(LpcCompilerTest, ContainmentExpressionsMoveReadAndTest) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed f(object obj, object env) { return ({ ^obj = env, ^obj, obj in env }); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto object = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    auto environment = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    const lpcvm::ObjectHandle object_handle(object), environment_handle(environment);
+    lpcvm::Execution code(fabric);
+    ASSERT_TRUE(program->lookup_method("f", &code));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    stack.push(object_handle);
+    stack.push(environment_handle);
+    ASSERT_EQ(code.execute(control, stack, 2), 1);
+    auto result = std::get<LpcArrayRef>(stack.top());
+    ASSERT_EQ(result->size(), 3u);
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>((*result)[0].value), environment_handle);
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>((*result)[1].value), environment_handle);
+    EXPECT_EQ(std::get<int32_t>((*result)[2].value), 1);
+    EXPECT_EQ(object->get_environment(), environment_handle);
+    EXPECT_TRUE(control.empty());
+}
+
+TEST(LpcCompilerTest, ContainmentHandlesFailuresAndDirectMembership) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        object environment(mixed obj) { return ^obj; }
+        int contains(mixed obj, mixed env) { return obj in env; }
+        mixed move(mixed obj, mixed env) { return catch (^obj = env); }
+        mixed bad_environment(mixed obj) { return catch (^obj); }
+        mixed bad_contains(mixed obj, mixed env) { return catch (obj in env); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto other_fabric = std::make_shared<ManagedRuntime>();
+    auto root = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    auto child = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    auto grandchild = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    auto destination = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    auto foreign = lpcvm::create_shared<LpcObject>(other_fabric, nullptr);
+    const lpcvm::ObjectHandle root_handle(root), child_handle(child), grandchild_handle(grandchild), foreign_handle(foreign);
+    const lpcvm::ObjectHandle destination_handle(destination);
+    ASSERT_TRUE(move_object(child_handle, root_handle));
+    ASSERT_TRUE(move_object(grandchild_handle, child_handle));
+    lpcvm::ObjectHandle expired;
+    {
+        auto temporary = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+        expired = lpcvm::ObjectHandle(temporary);
+    }
+    const auto run = [&](const char* name, std::initializer_list<SValue> arguments) -> SValue {
+        lpcvm::Execution code(fabric);
+        EXPECT_TRUE(program->lookup_method(name, &code));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{123});
+        for (const auto& argument : arguments)
+            stack.push(argument);
+        EXPECT_EQ(code.execute(control, stack, arguments.size()), 1);
+        EXPECT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 123);
+        EXPECT_TRUE(control.empty());
+        return stack.pop();
+    };
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>(run("environment", {grandchild_handle})), child_handle);
+    EXPECT_FALSE(std::get<lpcvm::ObjectHandle>(run("environment", {root_handle})));
+    EXPECT_FALSE(std::get<lpcvm::ObjectHandle>(run("environment", {expired})));
+    EXPECT_EQ(std::get<int32_t>(run("contains", {child_handle, root_handle})), 1);
+    EXPECT_EQ(std::get<int32_t>(run("contains", {grandchild_handle, root_handle})), 0);
+    EXPECT_EQ(std::get<int32_t>(run("contains", {root_handle, root_handle})), 0);
+    EXPECT_EQ(std::get<int32_t>(run("contains", {expired, root_handle})), 0);
+    EXPECT_EQ(std::get<int32_t>(run("contains", {child_handle, expired})), 0);
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(run("bad_environment", {int32_t{0}})));
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(run("bad_contains", {int32_t{0}, root_handle})));
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(run("bad_contains", {child_handle, int32_t{0}})));
+    for (const auto& arguments : {
+        std::initializer_list<SValue>{child_handle, child_handle},
+        std::initializer_list<SValue>{root_handle, grandchild_handle},
+        std::initializer_list<SValue>{child_handle, foreign_handle},
+        std::initializer_list<SValue>{expired, root_handle},
+        std::initializer_list<SValue>{child_handle, expired},
+        std::initializer_list<SValue>{int32_t{1}, root_handle},
+        std::initializer_list<SValue>{child_handle, int32_t{1}}
+    }) {
+        EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(run("move", arguments)));
+        EXPECT_EQ(child->get_environment(), root_handle);
+        EXPECT_EQ(grandchild->get_environment(), child_handle);
+    }
+    EXPECT_TRUE(std::holds_alternative<int32_t>(run("move", {child_handle, root_handle})));
+    EXPECT_TRUE(std::holds_alternative<int32_t>(run("move", {child_handle, destination_handle})));
+    EXPECT_EQ(child->get_environment(), destination_handle);
+    EXPECT_FALSE(root->get_first_inventory());
+    EXPECT_EQ(destination->get_first_inventory(), child_handle);
+    EXPECT_EQ(grandchild->get_environment(), child_handle);
+}
+
+TEST(LpcCompilerTest, ContainmentOperandEvaluationOrder) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int calls;
+        object mark(object obj, int digit) { calls = calls * 10 + digit; return obj; }
+        mixed f(object obj, object env) {
+            calls = 0;
+            mixed moved = ^mark(obj, 2) = mark(env, 1);
+            int member = mark(obj, 3) in mark(env, 4);
+            return ({moved, member, calls});
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto object = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    auto environment = lpcvm::create_shared<LpcObject>(fabric, nullptr);
+    const lpcvm::ObjectHandle object_handle(object), environment_handle(environment);
+    lpcvm::Execution code(fabric);
+    ASSERT_TRUE(program->lookup_method("f", &code));
+    ObjectState state(program->num_variables_inheriting());
+    code.as_with(&state);
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    stack.push(object_handle);
+    stack.push(environment_handle);
+    ASSERT_EQ(code.execute(control, stack, 2), 1);
+    auto result = std::get<LpcArrayRef>(stack.top());
+    ASSERT_EQ(result->size(), 3u);
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>((*result)[0].value), environment_handle);
+    EXPECT_EQ(std::get<int32_t>((*result)[1].value), 1);
+    std::visit([](const auto& value) {
+        if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+            EXPECT_EQ(value, 1234);
+        else
+            ADD_FAILURE() << "Expected numeric result";
+    }, (*result)[2].value);
+    EXPECT_TRUE(control.empty());
+}
+
+TEST(LpcCompilerTest, EnvironmentCompoundAssignmentsAreRejected) {
+    for (const auto* source : {
+        "void f(object obj, object env) { ^obj += env; }",
+        "void f(object obj) { ++^obj; }",
+        "void f(object obj) { (^obj)++; }"
+    }) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        ASSERT_TRUE(compiler.parse(source));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+    }
+}
+
 TEST(LpcCompilerTest, BytecodeGeneration) {
     // Compile a simple LPC function and generate its AST
     LpcCompiler compiler;

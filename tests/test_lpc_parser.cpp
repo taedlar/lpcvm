@@ -69,6 +69,60 @@ TEST(LpcParserTest, AssignmentAssociativityAndPrecedence) {
     EXPECT_EQ(std::get<AST::BinaryOp>(addition.rhs->node).arg, oparg::MUL);
 }
 
+TEST(LpcParserTest, ContainmentExpressionsPreserveOperandsAndPrecedence) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(
+        "object f(object obj, object env, int flags) { "
+        "^obj = env; return ^obj in env && flags ^ 1; }"));
+    const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
+    const auto& body = *std::get<AST::FunctionDef>(defs.front().node).body;
+    const auto& statements = std::get<AST::List>(std::get<AST::Block>(body.node).stmts->node).elts;
+    ASSERT_EQ(statements.size(), 2u);
+    const auto& assignment = std::get<AST::Assign>(statements[0].node);
+    EXPECT_EQ(assignment.arg, oparg::ASSIGN);
+    const auto& target = std::get<AST::Environment>(assignment.lhs->node);
+    EXPECT_EQ(std::get<AST::Variable>(target.object->node).entry->name, "obj");
+    EXPECT_EQ(std::get<AST::Variable>(assignment.rhs->node).entry->name, "env");
+    const auto& result = *std::get<AST::Return>(statements[1].node).expr;
+    const auto& logical = std::get<AST::BinaryOp>(result.node);
+    EXPECT_EQ(logical.arg, oparg::LOGICAL_AND);
+    const auto& contains = std::get<AST::Contains>(logical.lhs->node);
+    const auto& environment = std::get<AST::Environment>(contains.object->node);
+    EXPECT_EQ(std::get<AST::Variable>(environment.object->node).entry->name, "obj");
+    EXPECT_EQ(std::get<AST::Variable>(contains.environment->node).entry->name, "env");
+    EXPECT_EQ(std::get<AST::BinaryOp>(logical.rhs->node).arg, oparg::BITWISE_XOR);
+}
+
+TEST(LpcParserTest, NestedEnvironmentAndForeachContainment) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(
+        "object f(object obj, object env, object *items) { "
+        "foreach (object item in items) { if (item in env) ^item = ^obj; } "
+        "return ^(^obj); }"));
+    const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
+    const auto& body = *std::get<AST::FunctionDef>(defs.front().node).body;
+    const auto& statements = std::get<AST::List>(std::get<AST::Block>(body.node).stmts->node).elts;
+    const auto& result = *std::get<AST::Return>(statements.back().node).expr;
+    const auto& outer = std::get<AST::Environment>(result.node);
+    const auto& inner = std::get<AST::Environment>(outer.object->node);
+    EXPECT_EQ(std::get<AST::Variable>(inner.object->node).entry->name, "obj");
+}
+
+TEST(LpcParserTest, ContainmentComparisonPrecedenceAndParenthesizedOperand) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(
+        "object f(object obj, object env) { obj in env == 0; return ^(obj = env); }"));
+    const auto& defs = std::get<AST::Program>(compiler.get_ast()->node).defs;
+    const auto& body = *std::get<AST::FunctionDef>(defs.front().node).body;
+    const auto& statements = std::get<AST::List>(std::get<AST::Block>(body.node).stmts->node).elts;
+    ASSERT_EQ(statements.size(), 2u);
+    const auto& comparison = std::get<AST::BinaryOp>(statements[0].node);
+    EXPECT_TRUE(std::holds_alternative<AST::Contains>(comparison.lhs->node));
+    const auto& result = *std::get<AST::Return>(statements[1].node).expr;
+    const auto& environment = std::get<AST::Environment>(result.node);
+    EXPECT_TRUE(std::holds_alternative<AST::Assign>(environment.object->node));
+}
+
 TEST(LpcParserTest, ParsesWideIntegerConstants) {
     LpcCompiler compiler;
     ASSERT_TRUE(compiler.parse("int f() { return 4294967296; }"));

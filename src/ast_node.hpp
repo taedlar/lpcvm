@@ -137,6 +137,13 @@ namespace AST {
         std::unique_ptr<ASTNode> container;
         std::unique_ptr<ASTNode> index;
     };
+    struct Environment {
+        std::unique_ptr<ASTNode> object;
+    };
+    struct Contains {
+        std::unique_ptr<ASTNode> object;
+        std::unique_ptr<ASTNode> environment;
+    };
     struct Assign {
         int arg; // namespace oparg::AssignOpArg
         std::unique_ptr<ASTNode> lhs;
@@ -229,6 +236,8 @@ struct ASTNode {
         AST::ArrayLiteral,
         AST::MappingLiteral,
         AST::Index,
+        AST::Environment,
+        AST::Contains,
         AST::Assign,
         AST::UnaryOp,
         AST::BinaryOp,
