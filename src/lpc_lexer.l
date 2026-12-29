@@ -135,6 +135,7 @@ RAW_DELIMITER [\x21-\x27\x2a-\x5b\x5d-\x7e]{0,16}
 "double"        { return yy::LpcParser::make_L_TYPE(LpcDataType::T_DOUBLE, yyextra->location); }
 "float"         { return yy::LpcParser::make_L_TYPE(LpcDataType::T_FLOAT, yyextra->location); }
 "int"|"bool"    { return yy::LpcParser::make_L_TYPE(LpcDataType::T_INT, yyextra->location); }
+"status"        { return yy::LpcParser::make_L_TYPE(LpcDataType::T_STATUS, yyextra->location); }
 "mapping"       { return yy::LpcParser::make_L_TYPE(LpcDataType::T_MAPPING, yyextra->location); }
 "object"        { return yy::LpcParser::make_L_TYPE(LpcDataType::T_OBJECT, yyextra->location); }
 "string"        { return yy::LpcParser::make_L_TYPE(LpcDataType::T_STRING, yyextra->location); }

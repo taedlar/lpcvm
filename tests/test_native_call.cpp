@@ -229,6 +229,82 @@ TEST_F(NativeCallTest, ForeachTracksLiveContainerMutations) {
     }, result);
 }
 
+TEST_F(NativeCallTest, StatusQueriesUseRuntimeModuleAndObjectState) {
+    class StatusModule : public NativeModule {
+    public:
+        StatusModule(std::shared_ptr<ManagedRuntime> fabric, bool ready)
+            : NativeModule(std::move(fabric)), ready_(ready) { finalize_methods(); }
+        std::string_view name() const override { return "statuses"; }
+        bool query_status(std::string_view name) const override {
+            return name == "ready" && ready_;
+        }
+    private:
+        bool ready_;
+    };
+    fabric->emplace_object(lpcvm::create_shared<StatusModule>(fabric, true));
+    auto result = run(R"(
+        int main() {
+            mount ("statuses" => M);
+            return M::ready + M::missing * 2;
+        }
+    )");
+    EXPECT_EQ(std::get<int64_t>(result), 1);
+    fabric->emplace_object(lpcvm::create_shared<StatusModule>(fabric, false));
+    result = run(R"(
+        int main() {
+            mount ("statuses" => M);
+            return M::ready;
+        }
+    )");
+    EXPECT_EQ(std::get<int32_t>(result), 0);
+    result = run(R"(
+        int main() {
+            mount ("test" => M);
+            return M::value + M::value();
+        }
+    )");
+    EXPECT_EQ(std::get<int32_t>(result), 7);
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("statuses" => M);
+        int main() { return M::ready; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    lpcvm::Execution entry(fabric);
+    ASSERT_TRUE(program->lookup_method("main", &entry));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
+    fabric->emplace_object(lpcvm::create_shared<StatusModule>(fabric, true));
+    stack.pop();
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
+    EXPECT_THROW(run(R"(
+        int main() { mount ("absent" => M); return M::ready; }
+    )"), std::runtime_error);
+}
+
+TEST_F(NativeCallTest, StatusInitializerSupportsCatchLocalsAndMounts) {
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        status caught = catch {
+            int local = 0;
+            mount ("test" => M);
+            local = M::value();
+            if (local) 1 / 0;
+        };
+    )"));
+    EXPECT_EQ(compiler.get_globals()->lookup("local"), nullptr);
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto object = lpcvm::create_shared<LpcObject>(fabric, program);
+    EXPECT_TRUE(object->query_status("caught"));
+}
+
 TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {
     EXPECT_EQ(std::get<int32_t>(run(R"(
         int main() {

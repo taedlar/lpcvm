@@ -4,9 +4,59 @@
 #include "lpc_parser.hpp"
 #include "vm_executor.hpp"
 #include "object_class.hpp"
+#include "object_state.hpp"
+#include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <functional>
+#include <limits>
 #include <set>
+
+namespace {
+// An inheritance change can affect lookups and layouts of any descendant.
+std::atomic<uint64_t> current_layout_epoch{1};
+// Never reuse a class identity, even after its address is recycled.
+std::atomic<uint64_t> next_class_identity{1};
+
+uint64_t allocate_class_identity() {
+    auto identity = next_class_identity.load(std::memory_order_relaxed);
+    do {
+        if (identity == std::numeric_limits<uint64_t>::max())
+            throw std::overflow_error("Object class identity exhausted");
+    } while (!next_class_identity.compare_exchange_weak(
+        identity, identity + 1, std::memory_order_relaxed));
+    return identity;
+}
+
+void invalidate_layouts() {
+    auto epoch = current_layout_epoch.load(std::memory_order_relaxed);
+    do {
+        if (epoch == std::numeric_limits<uint64_t>::max())
+            throw std::overflow_error("Object layout generation exhausted");
+    } while (!current_layout_epoch.compare_exchange_weak(
+        epoch, epoch + 1, std::memory_order_relaxed));
+}
+}
+
+ObjectClass::Identity::Identity() : value(allocate_class_identity()) {}
+ObjectClass::Identity::Identity(const Identity&) : Identity() {}
+ObjectClass::Identity& ObjectClass::Identity::operator=(const Identity&) {
+    invalidate_layouts();
+    value = allocate_class_identity();
+    return *this;
+}
+
+uint64_t ObjectClass::layout_epoch() noexcept {
+    return current_layout_epoch.load(std::memory_order_relaxed);
+}
+
+uint32_t ObjectClass::add_status_query(ConstPool::IndexType name, bool module) {
+    if (status_queries_.size() >= std::numeric_limits<uint32_t>::max())
+        throw std::length_error("Too many status query sites");
+    const auto index = static_cast<uint32_t>(status_queries_.size());
+    status_queries_.emplace_back(name, module);
+    return index;
+}
 
 std::string_view ObjectClass::source_file() const {
     return source_file_ == ConstPool::INVALID_INDEX
@@ -50,6 +100,10 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
                 entry->signature.b.data_type != T_INHERITANCE && entry->value &&
                 std::holds_alternative<uint32_t>(*entry->value))
                 variable_names_.at(std::get<uint32_t>(*entry->value)) = name;
+            if (entry->signature.b.data_type == T_STATUS && entry->value &&
+                std::holds_alternative<uint32_t>(*entry->value))
+                statuses_.emplace(name, Status{std::get<uint32_t>(*entry->value),
+                                               static_cast<bool>(entry->signature.b.is_private)});
         }
     }
     if (consts) {
@@ -59,6 +113,79 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
         const_pool_ = consts->freeze();
     }
     virtual_table_ = std::make_shared<VirtualTable>(const_pool_);
+}
+
+bool ObjectClass::is_status_variable(std::size_t index) const {
+    for (const auto& [name, status] : statuses_)
+        if (status.index == index)
+            return true;
+    return false;
+}
+
+std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) const {
+    if (const auto it = statuses_.find(name); it != statuses_.end())
+        return it->second.is_private ? std::nullopt : std::optional<std::size_t>(it->second.index);
+    for (std::size_t i = inherits_.size(); i > 0; --i) {
+        const auto& edge = inherits_[i - 1];
+        if (edge.signature.b.is_private)
+            continue;
+        if (!edge.parent || edge.variable_base < 0)
+            throw std::runtime_error("Inheritance has not been resolved");
+        if (const auto index = edge.parent->lookup_status(name))
+            return static_cast<std::size_t>(edge.variable_base) + *index;
+    }
+    return std::nullopt;
+}
+
+void ObjectClass::initialize_status_defaults(ObjectState& state, std::size_t base) const {
+    for (const auto& [name, status] : statuses_)
+        state.set_status(base + status.index, false);
+    for (const auto& edge : inherits_) {
+        if (!edge.parent || edge.variable_base < 0)
+            throw std::runtime_error("Inheritance has not been resolved");
+        edge.parent->initialize_status_defaults(state, base + static_cast<std::size_t>(edge.variable_base));
+    }
+}
+
+std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
+    const auto epoch = layout_epoch();
+    const auto cached = std::atomic_load_explicit(&state_layout_cache_, std::memory_order_acquire);
+    if (cached && cached->epoch == epoch)
+        return cached->layout;
+
+    const auto size = num_variables_inheriting();
+    if (size > INT32_MAX)
+        throw std::length_error("Object state exceeds int32_t offsets");
+    auto layout = std::make_shared<ObjectStateLayout>();
+    layout->slots.resize(size, ObjectStateLayout::unassigned);
+    const auto visit = [&](const auto& self, const ObjectClass& program, std::size_t base) -> void {
+        if (base > layout->slots.size() || program.num_variables_ > layout->slots.size() - base)
+            throw std::runtime_error("Invalid inherited state layout");
+        for (std::size_t i = 0; i < program.num_variables_; ++i)
+            if (layout->slots[base + i] != ObjectStateLayout::unassigned)
+                throw std::runtime_error("Overlapping inherited state layout");
+        for (const auto& [name, status] : program.statuses_) {
+            if (status.index >= program.num_variables_ ||
+                layout->num_statuses >= ObjectStateLayout::status_marker - 1)
+                throw std::runtime_error("Invalid status layout");
+            layout->slots[base + status.index] =
+                ObjectStateLayout::status_marker | static_cast<uint32_t>(layout->num_statuses++);
+        }
+        for (std::size_t i = 0; i < program.num_variables_; ++i)
+            if (layout->slots[base + i] == ObjectStateLayout::unassigned)
+                layout->slots[base + i] = static_cast<uint32_t>(layout->num_values++);
+        for (const auto& edge : program.inherits_) {
+            if (!edge.parent || edge.variable_base < 0)
+                throw std::runtime_error("Inheritance has not been resolved");
+            self(self, *edge.parent, base + static_cast<std::size_t>(edge.variable_base));
+        }
+    };
+    visit(visit, *this, 0);
+    if (std::find(layout->slots.begin(), layout->slots.end(), ObjectStateLayout::unassigned) != layout->slots.end())
+        throw std::runtime_error("Incomplete inherited state layout");
+    auto result = std::make_shared<const StateLayoutCache>(StateLayoutCache{std::move(layout), epoch});
+    std::atomic_store_explicit(&state_layout_cache_, result, std::memory_order_release);
+    return result->layout;
 }
 
 std::size_t ObjectClass::num_variables_inheriting() const {
@@ -97,6 +224,7 @@ void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignat
     inheritance.signature = signature;
     inheritance.variable_base = static_cast<int32_t>(base);
     inheritance.parent = std::move(parent);
+    invalidate_layouts();
     inherits_.push_back(std::move(inheritance));
 }
 

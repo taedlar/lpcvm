@@ -7,15 +7,58 @@
 #include "vm_executor.hpp"
 #include "vm_sandbox.hpp"
 
-LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program)
+LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program,
+                     std::string_view name)
     : lpcvm::Object(sb),
       program_(std::move(program)), state_(nullptr) {
+    if (!name.empty()) {
+        if (!sb)
+            throw std::invalid_argument("Named object requires a valid fabric");
+        name_ = sb->make_shared_string(name);
+    }
     if (program_) {
-        state_ = std::make_unique<ObjectState>(program_->num_variables_inheriting());
+        state_ = std::make_unique<ObjectState>(program_->state_layout());
     }
 }
 
 LpcObject::~LpcObject() = default;
+
+void LpcObject::initialize_statuses() {
+    if (!program_)
+        return;
+    program_->initialize_status_defaults(*state_);
+    auto self = LpcObjectRef::retain(this);
+    const auto initialize = [&](const auto& visit, const ObjectClass& program, std::size_t base) -> void {
+        for (std::size_t i = 0; i < program.num_inherits(); ++i) {
+            const auto& edge = program.get_inherit(i);
+            if (!edge.parent || edge.variable_base < 0)
+                throw std::runtime_error("Inheritance has not been resolved");
+            visit(visit, *edge.parent, base + static_cast<std::size_t>(edge.variable_base));
+        }
+        if (!program.status_initializer_length())
+            return;
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        lpcvm::Execution entry(retain_fabric());
+        entry.binding(retain_fabric(), program.bytecode() + program.status_initializer_offset(),
+                      program.status_initializer_length(), &program);
+        entry.as_with(state_.get(), base);
+        entry.num_mounts_ = program.status_initializer_mounts();
+        entry.obj_ref_ = self;
+        if (entry.execute(control, stack) != 0 || stack.size() != 0 || control.size() != 0)
+            throw std::runtime_error("Invalid status initializer result");
+    };
+    initialize(initialize, *program_, 0);
+}
+
+bool LpcObject::query_status(std::string_view name) const {
+    if (!program_ || !state_)
+        return false;
+    const auto index = program_->lookup_status(name);
+    if (!index)
+        return false;
+    return state_->status(*index);
+}
 
 LpcObject::MemberType LpcObject::query_member(void* member_identity) const {
     if (!member_identity || !program_)
@@ -44,7 +87,6 @@ LpcObject::HandleType LpcObject::create(std::shared_ptr<FabricType> sb, std::str
         throw std::invalid_argument("Object name cannot be empty");
     if (!sb)
         throw std::invalid_argument("Named object requires a valid fabric");
-    auto obj_ref = lpcvm::create_shared<LpcObject>(sb, program);
-    obj_ref->name_ = sb->make_shared_string(name);
+    auto obj_ref = lpcvm::create_shared<LpcObject>(sb, program, name);
     return sb->emplace_object(obj_ref);
 }

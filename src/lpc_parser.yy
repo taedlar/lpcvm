@@ -92,6 +92,8 @@
 }
 
 %code {
+    #include <algorithm>
+
     // Loop scopes need slots even when a declaration emits no initializer,
     // or when the body is a declaration without braces.
     static ASTNode finish_loop(YY_EXTRA_TYPE lpcc, ASTNode loop, ASTNode init = {}) {
@@ -314,6 +316,8 @@ function_head
         {
             if ($1.b.is_public && $1.b.is_private)
                 throw parse_error("Contradictory method visibility modifiers", yyscanner);
+            if ($1.b.data_type == T_STATUS)
+                throw parse_error("status can only declare object state", yyscanner);
             $1.value |= $2.value;
             $1.b.is_function = 1; // mark as function
             $$ = std::make_shared<SymbolTable::Entry>($3, $1);
@@ -355,6 +359,11 @@ new_var
                 throw parse_error("Variable already defined: " + $2, yyscanner);
             auto signature = lpcc->variable_signature;
             signature.value |= $1.value;
+            if (signature.b.data_type == T_STATUS &&
+                (lpcc->current_scope->get_enclosing_scope() || signature.b.is_array ||
+                 signature.b.is_const || signature.b.is_static || signature.b.is_nomask ||
+                 (signature.b.is_public && signature.b.is_private)))
+                throw parse_error("status requires a non-const, non-static scalar object member", yyscanner);
             auto entry = std::make_shared<SymbolTable::Entry>($2, signature);
             if (lpcc->current_scope->get_enclosing_scope()) { // LOCAL or BLOCK scope
                 entry->value = uint32_t{lpcc->next_local++};
@@ -367,13 +376,39 @@ new_var
             if (!$1.b.is_array)
                 @$.begin = @2.begin;
         }
-    | opt_star L_IDENTIFIER '=' expr0
+    | opt_star L_IDENTIFIER '='
+        <std::shared_ptr<SymbolTable>>{
+            auto lpcc = yyget_extra(yyscanner);
+            if (lpcc->variable_signature.b.data_type == T_STATUS &&
+                !lpcc->current_scope->get_enclosing_scope()) {
+                $$ = lpcc->current_scope;
+                lpcc->current_scope = lpcc->current_scope->new_subscope(SymbolTable::ScopeType::LOCAL, 0, 0);
+                lpcc->next_local = 0;
+                lpcc->next_local_mount = 0;
+                lpcc->max_local_mounts = 0;
+            } else {
+                $$ = nullptr;
+            }
+        }[initializer_scope]
+      expr0[initializer]
         {
             auto lpcc = yyget_extra(yyscanner);
+            if ($initializer_scope) {
+                lpcc->status_initializer_mounts = std::max(lpcc->status_initializer_mounts, lpcc->max_local_mounts);
+                lpcc->current_scope = $initializer_scope;
+                lpcc->next_local = 0;
+                lpcc->next_local_mount = 0;
+                lpcc->max_local_mounts = 0;
+            }
             if (lpcc->current_scope->lookup($2))
                 throw parse_error("Variable already defined: " + $2, yyscanner);
             auto signature = lpcc->variable_signature;
             signature.value |= $1.value;
+            if (signature.b.data_type == T_STATUS &&
+                (lpcc->current_scope->get_enclosing_scope() || signature.b.is_array ||
+                 signature.b.is_const || signature.b.is_static || signature.b.is_nomask ||
+                 (signature.b.is_public && signature.b.is_private)))
+                throw parse_error("status requires a non-const, non-static scalar object member", yyscanner);
             auto entry = std::make_shared<SymbolTable::Entry>($2, signature);
             if (lpcc->current_scope->get_enclosing_scope()) { // LOCAL or BLOCK scope
                 entry->value = uint32_t{lpcc->next_local++};
@@ -385,7 +420,7 @@ new_var
             ASSIGN_AST($$, @2, AST::Assign{
                 oparg::ASSIGN,
                 std::make_unique<ASTNode>(AST::Variable{ std::move(entry) }, source_location(@2, lpcc)), // lhs
-                std::make_unique<ASTNode>(std::move($4))
+                std::make_unique<ASTNode>(std::move($initializer))
             });
             if (!$1.b.is_array)
                 @$.begin = @2.begin;
@@ -563,6 +598,8 @@ parameter_list
 new_param
     : L_TYPE opt_star L_IDENTIFIER
         {
+            if ($1 == T_STATUS)
+                throw parse_error("status cannot be a parameter", yyscanner);
             SymbolSignature s = $2;
             s.b.data_type = $1;
             auto lpcc = yyget_extra(yyscanner);
@@ -576,6 +613,8 @@ new_param
         }
     | L_TYPE opt_star
         {
+            if ($1 == T_STATUS)
+                throw parse_error("status cannot be a parameter", yyscanner);
             SymbolSignature s = $2;
             s.b.data_type = $1;
             auto lpcc = yyget_extra(yyscanner);
@@ -830,6 +869,16 @@ expr4
         { ASSIGN_AST($$, @$, AST::Variable{ $1 }); }
     | expr4 '[' comma_expr ']'
         { ASSIGN_AST($$, @$, AST::Index{std::make_unique<ASTNode>(std::move($1)), std::make_unique<ASTNode>(std::move($3))}); }
+    | expr4 L_ARROW L_IDENTIFIER
+        { ASSIGN_AST($$, @$, AST::StatusQuery{std::make_unique<ASTNode>(std::move($1)), yyget_extra(yyscanner)->consts->find_or_add($3), false}); }
+    | res_acquire
+        {
+            const auto& acquisition = std::get<AST::ResourceAcquire>($1.node);
+            if (acquisition.context != AST::ResourceAcquire::Context::MODULE || !acquisition.res_entry)
+                throw parse_error("Status query requires a mounted alias", @$, yyget_extra(yyscanner));
+            const auto name = acquisition.res_name_idx;
+            ASSIGN_AST($$, @$, AST::StatusQuery{std::make_unique<ASTNode>(std::move($1)), name, true});
+        }
     | function_call
     | catch_clause
     ;
@@ -906,6 +955,8 @@ foreach_target
     | typed_storage opt_star L_IDENTIFIER
         {
             auto lpcc = yyget_extra(yyscanner);
+            if ($1.b.data_type == T_STATUS)
+                throw parse_error("status can only declare object state", yyscanner);
             if (lpcc->current_scope->lookup($3))
                 throw parse_error("Variable already defined: " + $3, yyscanner);
             auto signature = $1;

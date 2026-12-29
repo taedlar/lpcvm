@@ -73,6 +73,7 @@ static void reject_nested_switch_labels(const ASTNode& node) {
         [&](const AST::FunctionCall& v) { visit(v.arguments); },
         [&](const AST::ResourceCall& v) { visit(v.acquisition); visit(v.arguments); },
         [&](const AST::CallOther& v) { visit(v.object); visit(v.arguments); },
+        [&](const AST::StatusQuery& v) { visit(v.target); },
         [&](const AST::KeywordArgument& v) { visit(v.value); },
         [&](const AST::New& v) { visit(v.blueprint); visit(v.arg_list); },
         [](const auto&) {}
@@ -157,14 +158,16 @@ void Bytecode::emit_variable_load(const AST::Variable& var) {
         throw std::runtime_error("Variable has no storage index");
     const auto index = std::get<uint32_t>(*var.entry->value);
     const bool local = var.entry->signature.b.is_local;
-    emit(local ? F_LOAD_LOCAL : F_LOAD_GLOBAL, local ? local_slot(index) : index);
+    emit(var.entry->signature.b.data_type == T_STATUS ? F_LOAD_STATUS :
+         local ? F_LOAD_LOCAL : F_LOAD_GLOBAL, local ? local_slot(index) : index);
 }
 
 void Bytecode::emit_variable_store(const AST::Variable& var) {
     if (!var.entry || !var.entry->value || !std::holds_alternative<uint32_t>(*var.entry->value))
         throw std::runtime_error("Variable has no storage index");
     const bool local = var.entry->signature.b.is_local;
-    const auto op = !local ? F_STORE_GLOBAL :
+    const auto op = var.entry->signature.b.data_type == T_STATUS ? F_STORE_STATUS :
+        !local ? F_STORE_GLOBAL :
         options_.use_local_string_buffer && is_scalar_string(var) ? F_STORE_LOCAL_BUFFER : F_STORE_LOCAL;
     const auto index = std::get<uint32_t>(*var.entry->value);
     emit(op, local ? local_slot(index) : index);
@@ -849,6 +852,23 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             emit_expression(*call.object);
             emit(F_CONST_STR, call.method_name_idx);
             emit_call(F_CALL_OTHER, std::get<AST::List>(call.arguments->node), expr);
+        },
+        [&](const AST::StatusQuery& query) {
+            if (query.module) {
+                const auto* acquisition = std::get_if<AST::ResourceAcquire>(&query.target->node);
+                const auto entry = acquisition ? acquisition->res_entry : nullptr;
+                if (!entry || entry->resource_kind != SymbolTable::Entry::ResourceKind::MOUNT ||
+                    !entry->value || !std::holds_alternative<uint32_t>(*entry->value))
+                    throw std::runtime_error("Status query requires a mounted alias");
+                emit(entry->signature.b.is_local ? F_LOAD_MOUNT : F_LOAD_GLOBAL_MOUNT,
+                     std::get<uint32_t>(*entry->value));
+            } else {
+                emit_expression(*query.target);
+            }
+            if (!prog_)
+                throw std::runtime_error("Status query requires a program");
+            set_source_location(expr);
+            emit(F_QUERY_STATUS, prog_->add_status_query(query.name_idx, query.module));
         },
         [&](const AST::FunctionCall& func_call) {
             const auto& entry = func_call.entry;

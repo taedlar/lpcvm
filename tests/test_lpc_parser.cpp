@@ -69,6 +69,32 @@ TEST(LpcParserTest, AssignmentAssociativityAndPrecedence) {
     EXPECT_EQ(std::get<AST::BinaryOp>(addition.rhs->node).arg, oparg::MUL);
 }
 
+TEST(LpcParserTest, StatusDeclarationsAreObjectMembersOnly) {
+    for (const auto* source : {
+            "int f() { status local; return 0; }",
+            "int f(status local) { return 0; }",
+            "status f() { return 0; }",
+            "status *items;",
+            "static status shared;",
+            "const status fixed;",
+            "int f(mixed xs) { foreach (status item in xs) {} return 0; }"}) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        EXPECT_FALSE(compiler.parse(source));
+    }
+}
+
+TEST(LpcParserTest, StatusQueriesCannotBeAssigned) {
+    for (const auto* source : {
+            "int f(object target) { return target->ready = 1; }",
+            "mount (\"missing\" => M); int f() { return M::ready = 1; }"}) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        if (compiler.parse(source))
+            EXPECT_EQ(compiler.generate_code(), nullptr);
+    }
+}
+
 TEST(LpcParserTest, ContainmentExpressionsPreserveOperandsAndPrecedence) {
     LpcCompiler compiler;
     ASSERT_TRUE(compiler.parse(

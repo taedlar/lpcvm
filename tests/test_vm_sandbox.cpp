@@ -611,6 +611,54 @@ TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
     EXPECT_TRUE(std::holds_alternative<std::monostate>((*base->state())[0]));
 }
 
+TEST_F(SandboxFileTest, PackageInitializersNormalizeStatuses) {
+    std::ofstream(root / "std/player.lpc") <<
+        "status ready = 1; int count; status seen; int get_count() { return count; }";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("std/" => Package);
+        int main() {
+            object a = new(Package::player);
+            object b = new(Package::player){ ready = 0 };
+            object c = new(Package::player){ ready = "yes" };
+            object d = new(Package::player){ 0, 7, "yes" };
+            return a->ready + b->ready * 2 + c->ready * 4
+                + d->ready * 8 + d->seen * 16 + d->get_count() * 32;
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    Execution entry(sandbox);
+    ASSERT_TRUE(program->lookup_method("main", &entry));
+    DataStack stack;
+    ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int64_t>(stack.top()), 245);
+}
+
+TEST_F(SandboxFileTest, StatusQueryLoadsLpcModule) {
+    std::ofstream(root / "std/module.lpc") << "status ready = 1;";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("std/module" => Module);
+        int main() { return Module::ready; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    EXPECT_TRUE(sandbox->find_object("std/module").expired());
+    Execution entry(sandbox);
+    ASSERT_TRUE(program->lookup_method("main", &entry));
+    DataStack stack;
+    ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
+    EXPECT_FALSE(sandbox->find_object("std/module").expired());
+}
+
 TEST_F(SandboxFileTest, PackageNewRejectsInvalidInputsAndHonorsLoadPolicy) {
     std::ofstream(root / "std/player.lpc") << "int first; int second;";
     auto sandbox = std::make_shared<Sandbox>(root);
