@@ -17,6 +17,7 @@ add_executable(run_bench
     bench_lpc_containers.cpp
     bench_macro_expansion.cpp
     bench_lpc_compiler.cpp
+    bench_lpc_status.cpp
 )
 target_link_libraries(run_bench PRIVATE lpcvm_obj spdlog benchmark::benchmark_main)
 target_compile_definitions(run_bench PRIVATE LPC_FIXTURE_DIR="${CMAKE_CURRENT_BINARY_DIR}/fixtures")

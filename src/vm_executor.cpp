@@ -562,6 +562,30 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             VM_DISPATCH();
         }
 
+        VM_HANDLER(F_LOAD_STATUS) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing status slot");
+            oparg = (extended_arg << 8) | *pc++;
+            if (!self_)
+                throw std::runtime_error("Status access requires an object state");
+            stack.push(int32_t{self_->status(var0_ + oparg) ? 1 : 0});
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_STORE_STATUS) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing status slot");
+            oparg = (extended_arg << 8) | *pc++;
+            if (!self_)
+                throw std::runtime_error("Status access requires an object state");
+            if (fp >= stack.size())
+                throw std::runtime_error("Status assignment requires a value");
+            const int32_t value = is_truthy(stack.top()) ? 1 : 0;
+            self_->set_status(var0_ + oparg, value != 0);
+            stack.assign(stack.size() - 1, value);
+            VM_DISPATCH();
+        }
+
         VM_HANDLER(F_LOAD_LOCAL) {
             oparg = (extended_arg << 8) | *pc++;
             stack.push_copy(fp + oparg);
@@ -1071,18 +1095,80 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                         if (assigned[index])
                             throw std::runtime_error("Duplicate object initializer: " + names[index]);
                         assigned[index] = true;
-                        initializers.emplace_back(index, container_value(stack, key_slot + 1, fabric_));
+                        initializers.emplace_back(index, source_object->program()->is_status_variable(index)
+                            ? SValue(int32_t{is_truthy(stack[key_slot + 1]) ? 1 : 0})
+                            : container_value(stack, key_slot + 1, fabric_));
                     }
                     const auto clone = fabric_->clone_object(ObjectHandle(blueprint));
                     const auto cloned = clone.lock();
                     auto* object = cloned ? dynamic_cast<LpcObject*>(&**cloned) : nullptr;
                     if (!object || !object->state() || object->program() != source_object->program())
                         throw std::runtime_error("Fabric failed to clone package blueprint");
-                    for (auto& [index, value] : initializers)
-                        (*object->state())[index] = std::move(value);
+                    for (auto& [index, value] : initializers) {
+                        if (object->program()->is_status_variable(index))
+                            object->state()->set_status(index, std::get<int32_t>(value) != 0);
+                        else
+                            (*object->state())[index] = std::move(value);
+                    }
                     stack.pop_n(2 + static_cast<std::size_t>(oparg) * 2);
                     stack.push(clone);
                 }
+            }
+            VM_DISPATCH();
+        }
+
+        VM_HANDLER(F_QUERY_STATUS) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing status query operand");
+            oparg = (extended_arg << 8) | *pc++;
+            if (!prog_ || !prog_->const_pool() || fp > stack.size() || stack.size() - fp < 1)
+                throw std::runtime_error("Invalid status query operands");
+            {
+                auto& site = prog_->status_query(oparg);
+                const auto base = stack.size() - 1;
+                ObjectRef object;
+                if (const auto* ref = std::get_if<ObjectRef>(&stack[base])) {
+                    object = *ref;
+                } else if (!site.module) {
+                    if (const auto* handle = std::get_if<ObjectHandle>(&stack[base]))
+                        object = handle->lock();
+                } else if (is_string(stack[base])) {
+                    if (!fabric_)
+                        throw std::runtime_error("Module status query requires a fabric");
+                    if (apply_object_load(*fabric_, object, stack.string_at(base),
+                            prog_ ? prog_->source_file() : std::string_view{}, obj_ref_) == LPCVM_APPLY_DENIED)
+                        throw std::runtime_error("Object loading denied");
+                    if (!object)
+                        throw std::runtime_error("Module not found: " + std::string(stack.string_at(base)));
+                } else {
+                    throw std::runtime_error("Module status query requires a module name or object");
+                }
+                if (!object)
+                    throw std::runtime_error("Status query requires a live object");
+                auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
+                if (site.module && !lpc_object && !dynamic_cast<NativeModule*>(&*object))
+                    throw std::runtime_error("Resource is not a module");
+                const auto receiver_fabric = object->retain_fabric();
+                if (!receiver_fabric)
+                    throw std::runtime_error("Status query requires a live fabric");
+                bool value;
+                if (lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
+                    const auto epoch = ObjectClass::layout_epoch();
+                    const auto* receiver = lpc_object->program_ptr();
+                    std::optional<std::size_t> index;
+                    if (!site.lookup(receiver->identity(), epoch, index)) {
+                        const auto name = prog_->const_pool()->fetch_string(site.name);
+                        index = receiver->lookup_status(name->view());
+                        site.remember(receiver->identity(), epoch, index);
+                    }
+                    value = index && lpc_object->state()->status(*index);
+                } else {
+                    const auto name = prog_->const_pool()->fetch_string(site.name);
+                    value = object->query_status(name->view());
+                }
+                const int32_t result = value ? 1 : 0;
+                stack.pop();
+                stack.push(result);
             }
             VM_DISPATCH();
         }

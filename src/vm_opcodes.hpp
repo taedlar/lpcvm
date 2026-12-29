@@ -67,6 +67,9 @@
     X(F_MOVE_OBJECT) \
     X(F_ARRAY_APPEND) \
     X(F_ITER_INIT_SINGLE) \
+    X(F_LOAD_STATUS) \
+    X(F_STORE_STATUS) \
+    X(F_QUERY_STATUS) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -106,6 +109,10 @@
 /// F_ENVIRONMENT replaces an object handle with its environment handle.
 /// F_CONTAINS consumes [object, environment] and pushes an integer membership result.
 /// F_MOVE_OBJECT consumes [environment, object], moves the object, and leaves the environment.
+/// F_LOAD_STATUS and F_STORE_STATUS access a Boolean object-state slot; stores
+/// normalize the stack top to integer zero or one and leave it as the result.
+/// F_QUERY_STATUS consumes [object or module descriptor] and pushes integer
+/// zero or one; its operand selects a program-owned query site and name.
 /// These containment opcodes require a zero argument and object handles as operands.
 /// F_SWAP exchanges the top two stack values; its argument must be zero.
 /// F_STORE_LOCAL_BUFFER copies the stack-top string into an LpcBuffer local, reusing it when unshared.

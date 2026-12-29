@@ -98,7 +98,9 @@ bool LpcCompiler::init() {
     impl_->ctx.next_inheriting = 0;
     impl_->ctx.next_local_mount = 0;
     impl_->ctx.max_local_mounts = 0;
+    impl_->ctx.status_initializer_mounts = 0;
     num_mounts_ = 1;
+    status_initializer_mounts_ = 0;
     impl_->ctx.current_file = ConstPool::INVALID_INDEX;
     if (!filename_.empty() && filename_ != "<unknown>") {
         impl_->ctx.current_file = consts_->find_or_add(filename_); // make an interned copy of current filename
@@ -174,6 +176,7 @@ bool LpcCompiler::parse() noexcept {
         impl_->parser->parse();
         ast_ = impl_->ctx.root;
         num_mounts_ = impl_->ctx.next_mount;
+        status_initializer_mounts_ = impl_->ctx.status_initializer_mounts;
         SPDLOG_DEBUG("parsing succeeded: consts={}, global_scope={}", consts_->size(), globals_->size());
         messages_.push_back({-1, -1, "parsing succeeded"});
         result = true;
@@ -373,6 +376,30 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                 func.build(*func_def);
             }
         }
+        std::vector<const ASTNode*> status_initializers;
+        const auto collect_status_initializers = [&](const auto& visit, const ASTNode& node) -> void {
+            if (const auto* binary = std::get_if<AST::BinaryOp>(&node.node);
+                binary && binary->arg == oparg::COMMA) {
+                visit(visit, *binary->lhs);
+                visit(visit, *binary->rhs);
+            } else if (const auto* assign = std::get_if<AST::Assign>(&node.node)) {
+                const auto* variable = assign->lhs ? std::get_if<AST::Variable>(&assign->lhs->node) : nullptr;
+                if (variable && variable->entry->signature.b.data_type == T_STATUS)
+                    status_initializers.push_back(&node);
+            }
+        };
+        for (const auto& elt : prog_node.defs)
+            collect_status_initializers(collect_status_initializers, elt);
+        if (!status_initializers.empty()) {
+            prog->status_initializer_offset_ = codegen.position();
+            prog->status_initializer_mounts_ = status_initializer_mounts_;
+            for (const auto* initializer : status_initializers) {
+                codegen.emit_expression(*initializer);
+                codegen.emit(F_POP_N, 1);
+            }
+            codegen.emit(F_RETURN, 0);
+            prog->status_initializer_length_ = codegen.position() - prog->status_initializer_offset_;
+        }
         for (const auto& [key, index] : calls) {
             const auto& [name, alias] = key;
             std::optional<std::size_t> slot;
@@ -393,6 +420,13 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
         // A private local declaration cannot hide any inherited public interface,
         // even if another parent would win the ordinary precedence search.
         for (const auto& [name, entry] : globals_->symbols()) {
+            if (entry->signature.b.data_type == T_STATUS && entry->signature.b.is_private) {
+                for (std::size_t slot = 0; slot < prog->num_inherits(); ++slot) {
+                    const auto& edge = prog->get_inherit(slot);
+                    if (!edge.signature.b.is_private && edge.parent->lookup_status(name))
+                        throw std::runtime_error("Private status hides inherited public status: " + name);
+                }
+            }
             if (!entry->signature.b.is_function || !entry->signature.b.is_private)
                 continue;
             for (std::size_t slot = 0; slot < prog->num_inherits(); ++slot) {

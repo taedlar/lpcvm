@@ -201,6 +201,11 @@ namespace AST {
         ConstPool::IndexType method_name_idx;
         std::unique_ptr<ASTNode> arguments; // List
     };
+    struct StatusQuery {
+        std::unique_ptr<ASTNode> target; // object expression or resource acquisition
+        ConstPool::IndexType name_idx;
+        bool module;
+    };
     struct KeywordArgument {
         ConstPool::IndexType idx;
         std::unique_ptr<ASTNode> value; // expr0
@@ -266,6 +271,7 @@ struct ASTNode {
         AST::ResourceAcquire,
         AST::ResourceCall,
         AST::CallOther,
+        AST::StatusQuery,
         AST::KeywordArgument,
         AST::NumericConst,
         AST::StringLiteral,

@@ -247,7 +247,11 @@ SharedPtr<T> create_shared(Args&&... args) {
         ::operator delete(mem);
         throw;
     }
-    return SharedPtr<T>(obj, typename SharedPtr<T>::AdoptRetainedReference{});
+    SharedPtr<T> result(obj, typename SharedPtr<T>::AdoptRetainedReference{});
+    // Initializers need a live control block so `self` can be used safely.
+    if constexpr (std::is_same_v<T, ::LpcObject>)
+        obj->initialize_statuses();
+    return result;
 }
 
 /**
@@ -470,6 +474,9 @@ public:
     };
 
     virtual MemberType query_member(void* member_identity) const { return NotSupported; }
+
+    /// Unknown statuses are false; the name is borrowed for this call.
+    virtual bool query_status(std::string_view name) const { return false; }
 
     /**
      * @brief Call a method function on the object by its identifier.

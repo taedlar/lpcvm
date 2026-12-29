@@ -19,6 +19,44 @@ The [parser grammar](../src/lpc_parser.yy) defines the accepted syntax, while th
 [lexer](../src/lpc_lexer.l) defines tokens. See [lpcvm.md](lpcvm.md) for the object
 and value model.
 
+### Status members
+
+`status` declares object-scoped Boolean state. It is not a local variable,
+parameter, function return type, array, constant, static, or `nomask` member.
+
+```lpc
+status is_alert = initial_alert();
+private status hidden;
+
+void set_alert(mixed value) { is_alert = value; }
+int inspect(object target) { return target->is_alert; }
+```
+
+Each instance has independent status values. They start false; declaration
+initializers run for each created instance, in source order within each class,
+with inherited classes initialized first in declaration order. The object has
+not yet been registered when these initializers run. Initializer failures
+abort creation and propagate; prior external side effects are not rolled back.
+Ordinary global-variable declaration initializers are unchanged.
+
+Each instance stores statuses as packed bits. Assignments convert their input
+using LPC truthiness; the assignment expression returns integer `0` or `1`. Public
+statuses are queried at runtime with `object->name` or a mounted module's
+`Alias::name`. Unknown, false, and inaccessible statuses all return `0`;
+methods and prototypes are not statuses. The target must be live, and a
+missing or denied module is an error. Query expressions are read-only: only
+the owning LPC code can assign its status directly. Object construction
+initializer lists can also initialize the new object's own status slots, with
+the same truthiness conversion. LPC object query sites cache the resolved
+status location for the most recently observed class, not its value; native
+objects continue to handle every query through `query_status`.
+
+Statuses are public by default; `private` prevents external queries. Inherited
+status lookup follows public inheritance and searches parents in reverse
+declaration order. Initializers and inherited methods use their own inherited
+state paths. A private status cannot hide an inherited public status.
+`status` is a reserved word, distinct from LPCVM's integer-alias `bool`.
+
 ### Expressions and Types
 
 The current expression set covers arithmetic, bitwise and comparison operators,

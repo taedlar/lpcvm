@@ -128,6 +128,14 @@ Method and prototype names share one namespace. Names are interned in the
 module's fabric, so public calls should go through `call_method()` or the VM
 dispatcher rather than passing arbitrary string pointers to `query_member()`.
 
+Native objects may override `query_status(std::string_view)` to expose Boolean
+statuses. The name is borrowed for the duration of the call; return false for
+an unknown status. LPC uses `Alias::name` for a mounted module and
+`object->name` for an object. Queries do not invoke `call_method()` and do not
+report method or prototype availability. Module queries follow the same mount
+acquisition and load-policy rules as module calls. As with other object state,
+status queries and mutations are confined to the owning VM thread.
+
 ## Callback Stack Contract
 
 The callback type is:

@@ -304,6 +304,7 @@ public:
     std::string_view name() const override { return name_ ? name_->view() : std::string_view{}; }
     // member_identity must point to an LpcString, or be null.
     MemberType query_member(void* member_identity) const override;
+    bool query_status(std::string_view name) const override;
     // func_identity must point to an LpcString. Returns the number of results,
     // or -1 without changing either stack if the request cannot be dispatched.
     // Exceptions raised during bytecode execution propagate to the caller.
@@ -311,13 +312,16 @@ public:
                     lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords = false) override;
 
     std::shared_ptr<ObjectClass> program() const noexcept { return program_; }
+    const ObjectClass* program_ptr() const noexcept { return program_.get(); }
     ObjectState* state() const noexcept { return state_.get(); }
 
 private:
     template <typename U, typename... Args>
     friend lpcvm::SharedPtr<U> lpcvm::create_shared(Args&&... args); // co-allocator to create prefix control block and the object
 
-    LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program); // private ctor: use LpcObject::create() instead
+    LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program,
+              std::string_view name = {});
+    void initialize_statuses();
 
     LpcStringRef name_;
     std::shared_ptr<ObjectClass> program_;
