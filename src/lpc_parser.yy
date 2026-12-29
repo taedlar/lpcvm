@@ -175,7 +175,7 @@
 %type <SymbolSignature> storage_or_type typed_storage
 %type <SymbolSignature> type_modifier_list opt_star
 
-%type <std::shared_ptr<SymbolTable::Entry>> function_head new_param defined_id
+%type <std::shared_ptr<SymbolTable::Entry>> function_head new_param defined_id comprehension_target
 
 %type <std::string> str_literal new_res
 %%
@@ -1082,20 +1082,35 @@ opt_comprehension_filter
         { $$ = $2; }
     ;
 
+comprehension_target
+    : defined_id
+        {
+            if ($1->signature.b.is_function || $1->signature.b.data_type == T_RESOURCE ||
+                $1->signature.b.data_type == T_INHERITANCE || !$1->value)
+                throw parse_error("Comprehension target must be a variable", @1, yyget_extra(yyscanner));
+            $$ = std::move($1);
+        }
+    ;
+
 aggregation
     : L_ARRAY_OPEN '}' ')'
         { ASSIGN_AST($$, @$, AST::ArrayLiteral{}); }
     | L_ARRAY_OPEN expr_list '}' ')'
         { ASSIGN_AST($$, @$, AST::ArrayLiteral{ std::move(std::get<AST::List>($2.node).elts) }); }
-    | L_ARRAY_OPEN expr0 L_FOREACH defined_id L_IN expr0 opt_comprehension_filter '}' ')'
+    | L_ARRAY_OPEN expr0 L_FOREACH comprehension_target L_IN expr0 opt_comprehension_filter '}' ')'
         {
-            if ($4->signature.b.is_function || $4->signature.b.data_type == T_RESOURCE ||
-                $4->signature.b.data_type == T_INHERITANCE || !$4->value)
-                throw parse_error("Comprehension target must be a variable", @4, yyget_extra(yyscanner));
             ASSIGN_AST($$, @$, AST::ArrayComprehension{std::make_unique<AST::Comprehension>(
                 AST::Comprehension{$4, std::make_unique<ASTNode>(std::move($2)),
                     std::make_unique<ASTNode>(std::move($6)),
-                    std::make_unique<ASTNode>(std::move($7))})});
+                    std::make_unique<ASTNode>(std::move($7)), nullptr})});
+        }
+    | L_MAPPING_OPEN expr0 ':' expr0 L_FOREACH comprehension_target L_IN expr0 opt_comprehension_filter ']' ')'
+        {
+            ASSIGN_AST($$, @$, AST::MappingComprehension{std::make_unique<AST::Comprehension>(
+                AST::Comprehension{$6, std::make_unique<ASTNode>(std::move($4)),
+                    std::make_unique<ASTNode>(std::move($8)),
+                    std::make_unique<ASTNode>(std::move($9)),
+                    std::make_unique<ASTNode>(std::move($2))})});
         }
     | L_MAPPING_OPEN assoc_list ']' ')'
         { ASSIGN_AST($$, @$, AST::MappingLiteral{ std::move(std::get<AST::List>($2.node).elts) }); }

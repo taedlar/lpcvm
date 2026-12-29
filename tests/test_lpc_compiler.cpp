@@ -907,6 +907,180 @@ TEST(LpcCompilerTest, MappingAggregation) {
     }
 }
 
+TEST(LpcCompilerTest, MappingComprehensionEvaluationAndSources) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed ordered() {
+            int x = 9; int order = 0;
+            mapping result = ([ (order = order * 10 + 2, x % 2):
+                (order = order * 10 + 3, x * 10)
+                foreach x in (order = 1, ({1, 2, 3}))
+                if (order = order * 10 + 4, x != 2) ]);
+            return ({result, x, order});
+        }
+        mixed empty() {
+            int x = 9;
+            return ({([x: x foreach x in ({})]), x});
+        }
+        mapping nested() {
+            int x; int y;
+            return ([ (catch { int a = 0; }, x):
+                ([ (catch { int b = 0; }, y): x + y foreach y in ({3, 4}) ])
+                foreach x in ({1, 2}) ]);
+        }
+        mapping from_mapping() {
+            int value;
+            return ([value: value * 2 foreach value in ([1: 2, 3: 4])]);
+        }
+        mapping changing_source() {
+            int value; mapping source = ([1: 1, 2: 2]);
+            return ([value: value foreach value in source
+                if (value == 1 ? (source[3] = 3, 1) : 1)]);
+        }
+        mapping ternary() {
+            int x;
+            return ([x ? x : 5: x ? 7 : 9 foreach x in ({0, 1})]);
+        }
+        mapping from_object(object room) {
+            object item;
+            return ([item: item foreach item in room]);
+        }
+        mixed failure() {
+            int x = 5; int count = 0;
+            mixed error = catch (([10 / (x - 2): count++ foreach x in ({1, 2, 3})]));
+            return ({error, x, count});
+        }
+        mapping rejected() {
+            int x;
+            return ([10 / 0: 10 / 0 foreach x in ({1, 2}) if 0]);
+        }
+        mixed invalid_source() {
+            int x;
+            return catch (([x: x foreach x in 123]));
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    const auto run = [&](const char* method, std::initializer_list<SValue> args = {}) -> SValue {
+        lpcvm::Execution entry(runtime);
+        EXPECT_TRUE(program->lookup_method(method, &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{77});
+        for (const auto& arg : args)
+            stack.push(arg);
+        EXPECT_EQ(entry.execute(control, stack, args.size()), 1);
+        EXPECT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 77);
+        EXPECT_TRUE(control.empty());
+        return stack.pop();
+    };
+    const auto ordered = std::get<LpcArrayRef>(run("ordered"));
+    const auto result = std::get<LpcMappingRef>((*ordered)[0].value);
+    ASSERT_EQ(result->size(), 1u);
+    const auto* duplicate = result->find({uint32_t{1}});
+    ASSERT_NE(duplicate, nullptr);
+    EXPECT_EQ(numeric_value(duplicate->value), 30);
+    EXPECT_EQ(numeric_value((*ordered)[1].value), 3);
+    EXPECT_EQ(numeric_value((*ordered)[2].value), 14234423);
+    const auto empty = std::get<LpcArrayRef>(run("empty"));
+    EXPECT_EQ(std::get<LpcMappingRef>((*empty)[0].value)->size(), 0u);
+    EXPECT_EQ(numeric_value((*empty)[1].value), 9);
+    EXPECT_EQ(std::get<LpcMappingRef>(run("rejected"))->size(), 0u);
+
+    const auto outer = std::get<LpcMappingRef>(run("nested"));
+    ASSERT_EQ(outer->size(), 2u);
+    const auto* row = outer->find({uint32_t{2}});
+    ASSERT_NE(row, nullptr);
+    const auto inner = std::get<LpcMappingRef>(row->value);
+    ASSERT_EQ(inner->size(), 2u);
+    const auto* entry = inner->find({uint32_t{4}});
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(numeric_value(entry->value), 6);
+    const auto mapped = std::get<LpcMappingRef>(run("from_mapping"));
+    ASSERT_EQ(mapped->size(), 2u);
+    const auto* first = mapped->find({uint32_t{2}});
+    const auto* second = mapped->find({uint32_t{4}});
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(numeric_value(first->value), 4);
+    EXPECT_EQ(numeric_value(second->value), 8);
+    const auto changing = std::get<LpcMappingRef>(run("changing_source"));
+    ASSERT_EQ(changing->size(), 3u);
+    EXPECT_NE(changing->find({uint32_t{3}}), nullptr);
+    const auto ternary = std::get<LpcMappingRef>(run("ternary"));
+    const auto* zero = ternary->find({uint32_t{5}});
+    const auto* one = ternary->find({uint32_t{1}});
+    ASSERT_NE(zero, nullptr);
+    ASSERT_NE(one, nullptr);
+    EXPECT_EQ(numeric_value(zero->value), 9);
+    EXPECT_EQ(numeric_value(one->value), 7);
+
+    auto room = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto child = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto grandchild = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    const lpcvm::ObjectHandle hr(room), hc(child), hg(grandchild);
+    ASSERT_TRUE(move_object(hc, hr));
+    ASSERT_TRUE(move_object(hg, hc));
+    const auto inventory = std::get<LpcMappingRef>(run("from_object", {hr}));
+    ASSERT_EQ(inventory->size(), 1u);
+    const auto* object_entry = inventory->find({hc});
+    ASSERT_NE(object_entry, nullptr);
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>(object_entry->value), hc);
+    const auto failure = std::get<LpcArrayRef>(run("failure"));
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*failure)[0].value));
+    EXPECT_EQ(numeric_value((*failure)[1].value), 2);
+    EXPECT_EQ(numeric_value((*failure)[2].value), 1);
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(run("invalid_source")));
+}
+
+TEST(LpcCompilerTest, MappingComprehensionOwnsStringKeysAndValues) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        mapping f() {
+            string item;
+            return ([item: (item += "!") foreach item in ({"a", "b"})]);
+        }
+    )"));
+    for (int mode : {0, 1, 2, 3}) {
+        SCOPED_TRACE(mode);
+        lpcvm::CodeGenerationOptions options;
+        options.use_local_string_buffer = (mode & 1) != 0;
+        options.use_string_accumulator = (mode & 2) != 0;
+        auto program = compiler.generate_code(options);
+        ASSERT_NE(program, nullptr);
+        lpcvm::Execution entry(runtime);
+        ASSERT_TRUE(program->lookup_method("f", &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        ASSERT_EQ(entry.execute(control, stack), 1);
+        const auto mapping = std::get<LpcMappingRef>(stack.top());
+        ASSERT_EQ(mapping->size(), 2u);
+        const auto* a = mapping->find({runtime->make_shared_string("a")});
+        const auto* b = mapping->find({runtime->make_shared_string("b")});
+        ASSERT_NE(a, nullptr);
+        ASSERT_NE(b, nullptr);
+        EXPECT_EQ(std::get<LpcStringRef>(a->value)->view(), "a!");
+        EXPECT_EQ(std::get<LpcStringRef>(b->value)->view(), "b!");
+    }
+}
+
+TEST(LpcCompilerTest, MappingComprehensionRequiresExistingVariable) {
+    for (const auto* source : {
+        "mapping f(mixed a) { return ([ x: x foreach x in a ]); }",
+        "mapping f(mixed a) { int x; return ([ x: x foreach int x in a ]); }",
+        "mapping f(mixed a) { return ([ 1: 2 foreach f in a ]); }",
+    }) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        EXPECT_FALSE(compiler.parse(source));
+    }
+}
+
 TEST(LpcCompilerTest, ArrayComprehensionEvaluationAndNestedScopes) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;

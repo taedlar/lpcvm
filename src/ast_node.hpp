@@ -134,6 +134,7 @@ namespace AST {
         std::unique_ptr<ASTNode> value;
         std::unique_ptr<ASTNode> collection;
         std::unique_ptr<ASTNode> condition;
+        std::unique_ptr<ASTNode> key; // mapping result, absent for arrays
     };
     struct ArrayComprehension {
         std::unique_ptr<Comprehension> clause;
@@ -141,6 +142,9 @@ namespace AST {
     struct MappingLiteral {
         // Alternating key/value expressions in source order.
         std::vector<ASTNode> elts;
+    };
+    struct MappingComprehension {
+        std::unique_ptr<Comprehension> clause;
     };
     struct Index {
         std::unique_ptr<ASTNode> container;
@@ -245,6 +249,7 @@ struct ASTNode {
         AST::ArrayLiteral,
         AST::ArrayComprehension,
         AST::MappingLiteral,
+        AST::MappingComprehension,
         AST::Index,
         AST::Environment,
         AST::Contains,

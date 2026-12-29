@@ -79,6 +79,12 @@ stored in arrays have owned storage independent of local string buffers.
 ### Mappings
 
 Mapping literals use `([key: value, ...])`, including `([])` for an empty mapping.
+Mapping comprehensions use `([key: value foreach variable in collection])`
+and accept the same optional `if condition` and iteration rules as array
+comprehensions. For each accepted item the key is evaluated before the value,
+then stored in a new mapping. If keys compare equal, the last value wins.
+Consequently, the winning value is unspecified when the source iteration order
+is unspecified.
 `mapping[key]` supports reads, assignment, compound assignment, and prefix or
 postfix `++`/`--`, with the same evaluation order as array indexing. Reads of
 missing keys return an empty value (`std::monostate`) without inserting a key;
