@@ -58,6 +58,15 @@ Allocation failures propagate to the host.
 ### Arrays
 
 Array literals use `({value, ...})`, including `({})` for an empty array.
+Array comprehensions use `({expression foreach variable in collection})`, with
+an optional `if condition` after the collection. The variable must already be
+declared and is assigned each value, just as in `foreach`; it retains its last
+assigned value afterwards, or its original value if the collection is empty.
+The collection is evaluated once. For each value, the condition is evaluated
+first; the expression is evaluated and appended only when the condition is
+true. The result is a new array. Collections and mutation during traversal
+follow the `foreach` rules below; two-target iteration and declarations inside
+the comprehension are not supported.
 `array[index]` reads an element and can be used with `=`, compound assignments,
 and prefix or postfix `++`/`--`. Indexes must be nonnegative integers smaller
 than the array size; invalid types and out-of-range accesses raise errors.
@@ -86,15 +95,18 @@ are visible through aliases. Indexed expressions can be nested.
 The current statement set covers blocks with local variables, `if`/`else`,
 `while`, `do`/`while`, `for`, `foreach`, `break`, `continue`, and `return`.
 
-`foreach (value in collection)` assigns each array or mapping value to an
-existing assignment target or a newly declared variable, for example
+`foreach (value in collection)` assigns each array or mapping value, or each
+directly contained object in an object's inventory, to an existing assignment
+target or a newly declared variable, for example
 `foreach (mixed value in items)`. With two targets,
 `foreach (int index, mixed value in items)` assigns an array index and value,
-or a mapping key and value. Each declaration includes its own type and is
-scoped to the loop; targets may also be existing variables or indexed lvalues.
+or a mapping key and value. Object inventories support only one target;
+two-target object iteration raises an error. Each declaration includes its own
+type and is scoped to the loop; targets may also be existing variables or indexed lvalues.
 The collection expression is evaluated once. Each entry's key and value are
 read before assigning the targets, which are assigned left to right. Other
-collection types raise an error. `break`, `continue`, and `return` work as in
+collection types raise an error. An expired object is an empty inventory.
+`break`, `continue`, and `return` work as in
 other loops.
 
 Iteration observes the live container. Arrays are traversed in index order,
@@ -104,6 +116,13 @@ visited are skipped, newly inserted keys can be visited, and values are read
 when their keys are visited. Reinserting an already visited key does not visit
 it again. Continuously adding entries can prevent a loop from terminating.
 Mapping iteration retains the visited keys until the loop exits.
+Object inventory traversal is also live and unordered: objects removed before
+their turn are skipped, newly contained objects can be visited, and an object
+is visited at most once even if it leaves and re-enters. Continuously adding
+objects can prevent termination. Iteration and array results retain weak object
+handles, not the objects themselves. If the environment expires, iteration ends.
+Iteration retains visited handles until it exits; inventory changes restart
+the scan and may increase traversal cost.
 
 `switch (expression) statement` evaluates its selector once, then enters the
 matching `case` literal or `default`; execution falls through until a `break` or

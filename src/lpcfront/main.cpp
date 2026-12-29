@@ -266,6 +266,17 @@ static void ast_dump(const ASTNode* ast, bool newline, const SymbolTable* global
                 ast_dump(&element, false, globals);
             std::cout << ")";
         },
+        [&](const AST::ArrayComprehension& array) {
+            std::cout << "AST::ArrayComprehension(target = \"" << array.clause->target->name << "\", value = ";
+            ast_dump(array.clause->value.get(), false, globals);
+            std::cout << ", collection = ";
+            ast_dump(array.clause->collection.get(), false, globals);
+            if (!std::holds_alternative<std::monostate>(array.clause->condition->node)) {
+                std::cout << ", condition = ";
+                ast_dump(array.clause->condition.get(), false, globals);
+            }
+            std::cout << ")";
+        },
         [&](const AST::Index& index) {
             std::cout << "AST::Index(" << std::endl;
             ast_dump(index.container.get(), false, globals);

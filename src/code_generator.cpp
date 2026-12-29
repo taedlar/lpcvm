@@ -56,6 +56,9 @@ static void reject_nested_switch_labels(const ASTNode& node) {
         [&](const AST::Catch& v) { visit(v.expr); },
         [&](const AST::Destruct& v) { visit(v.target); },
         [&](const AST::ArrayLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
+        [&](const AST::ArrayComprehension& v) {
+            if (v.clause) { visit(v.clause->value); visit(v.clause->collection); visit(v.clause->condition); }
+        },
         [&](const AST::MappingLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
         [&](const AST::Index& v) { visit(v.container); visit(v.index); },
         [&](const AST::Environment& v) { visit(v.object); },
@@ -336,7 +339,7 @@ Bytecode& Bytecode::emit_statement(const ASTNode& stmt) {
             emit(F_STORE_LOCAL, state_slot);
             emit(F_POP_N, 1);
             set_source_location(stmt);
-            emit(F_ITER_INIT, state_slot);
+            emit(bindings.key ? F_ITER_INIT : F_ITER_INIT_SINGLE, state_slot);
             const auto top = position();
             emit(F_ITER_NEXT, state_slot);
             const auto exit_jump = emit_jump(F_JUMP_IF_FALSE);
@@ -526,6 +529,44 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
                 emit_operand(array.elts[i], i);
             set_source_location(expr);
             emit(F_AGGREGATE_ARRAY, array.elts.size());
+        },
+        [&](const AST::ArrayComprehension& array) {
+            if (!array.clause || !array.clause->target || !array.clause->value ||
+                !array.clause->collection || !array.clause->condition)
+                throw std::runtime_error("Invalid array comprehension AST");
+            if (stack_depth_ > UINT32_MAX - 7)
+                throw std::length_error("Stack frame too large");
+            const auto result_slot = stack_depth_;
+            const auto state_slot = result_slot + 1;
+            emit(F_AGGREGATE_ARRAY, 0);
+            emit(F_PUSH_N, 6);
+            stack_depth_ += 7;
+            emit_expression(*array.clause->collection);
+            emit(F_STORE_LOCAL, state_slot);
+            emit(F_POP_N, 1);
+            set_source_location(expr);
+            emit(F_ITER_INIT_SINGLE, state_slot);
+            const auto top = position();
+            emit(F_ITER_NEXT, state_slot);
+            const auto done = emit_jump(F_JUMP_IF_FALSE);
+            emit(F_LOAD_LOCAL, state_slot + 5);
+            emit_variable_store(AST::Variable{array.clause->target});
+            emit(F_POP_N, 1);
+            std::optional<std::size_t> skip;
+            if (!std::holds_alternative<std::monostate>(array.clause->condition->node)) {
+                emit_expression(*array.clause->condition);
+                skip = emit_jump(F_JUMP_IF_FALSE);
+            }
+            emit(F_LOAD_LOCAL, result_slot);
+            emit_operand(*array.clause->value, 1);
+            set_source_location(expr);
+            emit(F_ARRAY_APPEND);
+            if (skip)
+                patch_jump(*skip);
+            emit_jump_to(F_JUMP, top);
+            patch_jump(done);
+            emit(F_POP_N, 6);
+            stack_depth_ -= 7;
         },
         [&](const AST::Index& index) {
             emit_expression(*index.container);

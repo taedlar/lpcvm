@@ -13,6 +13,7 @@ private:
     ObjectHandle env;
     ObjectHandle first_inv;
     ObjectHandle next_inv;
+    uint64_t inventory_generation{0};
 };
 
 } // namespace lpcvm

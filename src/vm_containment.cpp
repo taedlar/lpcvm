@@ -17,6 +17,10 @@ ObjectHandle Object::get_next_inventory() const noexcept {
     return weave_ ? weave_->next_inv : ObjectHandle{};
 }
 
+uint64_t Object::inventory_generation() const noexcept {
+    return weave_ ? weave_->inventory_generation : 0;
+}
+
 void Object::unlink_from_environment() noexcept {
     if (!weave_)
         return;
@@ -26,6 +30,7 @@ void Object::unlink_from_environment() noexcept {
         while (link->identity()) {
             if (link->identity() == this) {
                 *link = weave_->next_inv;
+                ++(*parent)->weave_->inventory_generation;
                 break;
             }
             auto sibling = link->lock();
@@ -44,6 +49,8 @@ void Object::clear_containment() noexcept {
     unlink_from_environment();
     auto child = weave_->first_inv;
     weave_->first_inv = {};
+    if (child.identity())
+        ++weave_->inventory_generation;
     while (auto ref = child.lock()) {
         auto next = (*ref)->weave_->next_inv;
         (*ref)->weave_->env = {};
@@ -84,6 +91,7 @@ bool move_object(ObjectHandle obj, ObjectHandle env_obj) {
     (*object)->weave_->env = env_obj;
     (*object)->weave_->next_inv = (*environment)->weave_->first_inv;
     (*environment)->weave_->first_inv = obj;
+    ++(*environment)->weave_->inventory_generation;
     return true;
 }
 

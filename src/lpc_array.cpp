@@ -5,6 +5,7 @@
 #include "fabric.hpp"
 #include "lpc_types.hpp"
 #include "vm_svalue.hpp"
+#include <algorithm>
 #include <memory>
 
 using namespace lpcvm;
@@ -13,9 +14,10 @@ LpcArrayRef LpcArray::create(std::shared_ptr<FabricType> sb, std::size_t size) {
     return sb->make_container<LpcArrayRef>(size);
 }
 
-LpcArray::LpcArray(std::size_t size) : size_(size), capacity_(size) {
-    if (size > std::numeric_limits<std::size_t>::max() / sizeof(svalue_t))
+LpcArray::LpcArray(std::size_t size) {
+    if (size > UINT32_MAX || size > std::numeric_limits<std::size_t>::max() / sizeof(svalue_t))
         throw std::bad_array_new_length();
+    size_ = capacity_ = static_cast<uint32_t>(size);
     values_ = static_cast<svalue_t*>(std::malloc(sizeof(svalue_t) * size_));
     if (size_ && !values_)
         throw std::bad_alloc();
@@ -32,18 +34,20 @@ LpcArray::~LpcArray() {
 }
 
 void LpcArray::resize(std::size_t new_size) {
-    if (new_size <= capacity_) {
-        for (std::size_t i = new_size; i < size_; ++i) {
-            values_[i].~svalue_t();
-        }
-        for (std::size_t i = size_; i < new_size; ++i)
-            new (values_ + i) svalue_t();
-        size_ = new_size;
-        return;
-    }
+    if (new_size > UINT32_MAX)
+        throw std::bad_array_new_length();
+    if (new_size > capacity_)
+        reserve(new_size);
+    for (std::size_t i = new_size; i < size_; ++i)
+        values_[i].~svalue_t();
+    for (std::size_t i = size_; i < new_size; ++i)
+        new (values_ + i) svalue_t();
+    size_ = static_cast<uint32_t>(new_size);
+}
 
-    std::size_t new_capacity = new_size;
-    if (new_capacity > std::numeric_limits<std::size_t>::max() / sizeof(svalue_t))
+void LpcArray::reserve(std::size_t new_capacity) {
+    if (new_capacity > UINT32_MAX ||
+        new_capacity > std::numeric_limits<std::size_t>::max() / sizeof(svalue_t))
         throw std::bad_array_new_length();
     svalue_t* new_values = static_cast<svalue_t*>(std::malloc(sizeof(svalue_t) * new_capacity));
     if (!new_values)
@@ -52,12 +56,21 @@ void LpcArray::resize(std::size_t new_size) {
         new (new_values + i) svalue_t(std::move(values_[i]));
         values_[i].~svalue_t();
     }
-    for (std::size_t i = size_; i < new_size; ++i)
-        new (new_values + i) svalue_t();
     std::free(values_);
     values_ = new_values;
-    size_ = new_size;
-    capacity_ = new_capacity;
+    capacity_ = static_cast<uint32_t>(new_capacity);
+}
+
+void LpcArray::append(svalue_t value) {
+    if (size_ == UINT32_MAX)
+        throw std::bad_array_new_length();
+    if (size_ == capacity_) {
+        const auto capacity = static_cast<std::size_t>(capacity_);
+        const auto growth = std::min<std::size_t>(UINT32_MAX - capacity, std::max<std::size_t>(capacity, 1));
+        reserve(capacity + growth);
+    }
+    new (values_ + size_) svalue_t(std::move(value));
+    ++size_;
 }
 
 void LpcArray::clear() noexcept {

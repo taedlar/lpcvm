@@ -11,6 +11,15 @@
 #include "fabric.hpp"
 #include <gtest/gtest.h>
 
+static int64_t numeric_value(const SValue& value) {
+    return std::visit([](const auto& item) -> int64_t {
+        if constexpr (std::is_integral_v<std::decay_t<decltype(item)>>)
+            return static_cast<int64_t>(item);
+        ADD_FAILURE() << "Expected an integer";
+        return -1;
+    }, value);
+}
+
 TEST(CodeGeneratorTest, ArgumentWidthBoundaries) {
     struct TestCase {
         uint32_t argument;
@@ -265,6 +274,192 @@ TEST(LpcCompilerTest, ContainmentHandlesFailuresAndDirectMembership) {
     EXPECT_FALSE(root->get_first_inventory());
     EXPECT_EQ(destination->get_first_inventory(), child_handle);
     EXPECT_EQ(grandchild->get_environment(), child_handle);
+}
+
+TEST(LpcCompilerTest, ForeachObjectInventoryAndComprehension) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed collect(object room, object excluded) {
+            object item;
+            int calls = 0;
+            mixed items = ({ item foreach item in (calls++, room) if item != excluded });
+            int count = 0;
+            foreach (object child in (calls++, room)) {
+                if (child == excluded) continue;
+                count++;
+            }
+            return ({items, count, calls});
+        }
+        int nested_loops(object room) {
+            int count = 0;
+            foreach (object outer in room) {
+                foreach (object inner in room) { count++; break; }
+            }
+            return count;
+        }
+        mixed invalid_pair(object room) {
+            int index = 7; object item;
+            mixed error = catch { foreach (index, item in room) index = 0; };
+            return ({error, index});
+        }
+        int destroy_room(object room) {
+            int count = 0;
+            foreach (object item in room) {
+                count++;
+                destruct room;
+            }
+            return count;
+        }
+        int destroy_child(object room, object victim) {
+            int count = 0;
+            foreach (object item in room) {
+                count++;
+                if (count == 1) destruct victim;
+            }
+            return count;
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    const auto run = [&](const char* method, std::initializer_list<SValue> args) -> SValue {
+        lpcvm::Execution entry(runtime);
+        EXPECT_TRUE(program->lookup_method(method, &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{77});
+        for (const auto& arg : args)
+            stack.push(arg);
+        EXPECT_EQ(entry.execute(control, stack, args.size()), 1);
+        EXPECT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 77);
+        EXPECT_TRUE(control.empty());
+        return stack.pop();
+    };
+    auto room = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto first = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto second = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto nested = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    const lpcvm::ObjectHandle hr(room), h1(first), h2(second), hn(nested);
+    ASSERT_TRUE(move_object(h1, hr));
+    ASSERT_TRUE(move_object(h2, hr));
+    ASSERT_TRUE(move_object(hn, h1));
+    auto result = std::get<LpcArrayRef>(run("collect", {hr, h2}));
+    auto items = std::get<LpcArrayRef>((*result)[0].value);
+    ASSERT_EQ(items->size(), 1u);
+    EXPECT_EQ(std::get<lpcvm::ObjectHandle>((*items)[0].value), h1);
+    EXPECT_EQ(numeric_value((*result)[1].value), 1);
+    EXPECT_EQ(numeric_value((*result)[2].value), 2);
+    EXPECT_EQ(numeric_value(run("nested_loops", {hr})), 2);
+    auto error = std::get<LpcArrayRef>(run("invalid_pair", {hr}));
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*error)[0].value));
+    EXPECT_EQ(numeric_value((*error)[1].value), 7);
+    lpcvm::ObjectHandle expired;
+    {
+        auto temporary = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+        expired = lpcvm::ObjectHandle(temporary);
+    }
+    result = std::get<LpcArrayRef>(run("collect", {expired, h2}));
+    EXPECT_EQ(std::get<LpcArrayRef>((*result)[0].value)->size(), 0u);
+    EXPECT_EQ(numeric_value((*result)[1].value), 0);
+
+    auto named = LpcObject::create(runtime, "foreach-room", nullptr);
+    auto named_ref = *named.lock();
+    ASSERT_TRUE(move_object(h1, named));
+    ASSERT_TRUE(move_object(h2, named));
+    EXPECT_EQ(numeric_value(run("destroy_room", {named})), 1);
+    EXPECT_FALSE(named_ref->get_first_inventory());
+    EXPECT_FALSE(first->get_environment());
+    EXPECT_FALSE(second->get_environment());
+    auto named_victim = LpcObject::create(runtime, "foreach-victim", nullptr);
+    auto victim_ref = *named_victim.lock();
+    ASSERT_TRUE(move_object(named_victim, hr));
+    ASSERT_TRUE(move_object(h2, hr));
+    EXPECT_EQ(numeric_value(run("destroy_child", {hr, named_victim})), 1);
+    EXPECT_FALSE(victim_ref->get_environment());
+    EXPECT_EQ(room->get_first_inventory(), h2);
+    auto expiring = LpcObject::create(runtime, "foreach-expiring-room", nullptr);
+    ASSERT_TRUE(move_object(h1, expiring));
+    ASSERT_TRUE(move_object(h2, expiring));
+    EXPECT_EQ(numeric_value(run("destroy_room", {expiring})), 1);
+    EXPECT_TRUE(expiring.expired());
+}
+
+TEST(LpcCompilerTest, ForeachObjectInventoryObservesMoves) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed move_during_loop(object room, object other, object trigger,
+                               object removed, object added) {
+            mapping seen = ([]); int count = 0;
+            foreach (object item in room) {
+                if (seen[item]) return ({-1, seen});
+                seen[item] = 1; count++;
+                if (item == trigger) {
+                    ^item = other; ^item = room;
+                    ^removed = other; ^added = room;
+                }
+            }
+            return ({count, seen});
+        }
+        mixed move_during_filter(object room, object trigger, object added) {
+            object item;
+            return ({ item foreach item in room
+                if (item == trigger ? (^added = room, 1) : 1) });
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    const auto run = [&](const char* method, std::initializer_list<SValue> args) {
+        lpcvm::Execution entry(runtime);
+        EXPECT_TRUE(program->lookup_method(method, &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        for (const auto& arg : args)
+            stack.push(arg);
+        EXPECT_EQ(entry.execute(control, stack, args.size()), 1);
+        EXPECT_TRUE(control.empty());
+        return std::get<LpcArrayRef>(stack.top());
+    };
+    auto room = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto other = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto trigger = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto removed = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto tail = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    auto added = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    const lpcvm::ObjectHandle hr(room), ho(other), ht(trigger), hm(removed), hl(tail), ha(added);
+    ASSERT_TRUE(move_object(hl, hr));
+    ASSERT_TRUE(move_object(hm, hr));
+    ASSERT_TRUE(move_object(ht, hr));
+    ASSERT_TRUE(move_object(ha, ho));
+    const auto result = run("move_during_loop", {hr, ho, ht, hm, ha});
+    EXPECT_EQ(numeric_value((*result)[0].value), 3);
+    const auto seen = std::get<LpcMappingRef>((*result)[1].value);
+    EXPECT_NE(seen->find({ht}), nullptr);
+    EXPECT_NE(seen->find({hl}), nullptr);
+    EXPECT_NE(seen->find({ha}), nullptr);
+    EXPECT_EQ(seen->find({hm}), nullptr);
+
+    ASSERT_TRUE(move_object(ha, ho));
+    ASSERT_TRUE(move_object(ht, ho));
+    ASSERT_TRUE(move_object(ht, hr));
+    const auto filtered = run("move_during_filter", {hr, ht, ha});
+    ASSERT_EQ(filtered->size(), 3u);
+    std::size_t count_added = 0;
+    for (std::size_t i = 0; i < filtered->size(); ++i)
+        count_added += std::get<lpcvm::ObjectHandle>((*filtered)[i].value) == ha;
+    EXPECT_EQ(count_added, 1u);
+    auto isolated = lpcvm::create_shared<LpcObject>(runtime, nullptr);
+    const lpcvm::ObjectHandle hi(isolated);
+    ASSERT_TRUE(move_object(ht, hi));
+    ASSERT_TRUE(move_object(ha, ho));
+    const auto added_after_last = run("move_during_filter", {hi, ht, ha});
+    EXPECT_EQ(added_after_last->size(), 2u);
+    added.reset();
+    EXPECT_TRUE(ha.expired());
+    EXPECT_TRUE(std::get<lpcvm::ObjectHandle>((*filtered)[0].value).identity());
 }
 
 TEST(LpcCompilerTest, ContainmentOperandEvaluationOrder) {
@@ -709,6 +904,161 @@ TEST(LpcCompilerTest, MappingAggregation) {
         } else {
             EXPECT_EQ(mapping->size(), 0u);
         }
+    }
+}
+
+TEST(LpcCompilerTest, ArrayComprehensionEvaluationAndNestedScopes) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed f() {
+            int x = 9; int calls = 0;
+            mixed items = ({10, 20, 30});
+            mixed result = ({ (calls++, x + 1) foreach x in (calls++, items) if x != 20 });
+            return ({result[0], result[1], x, calls});
+        }
+        mixed empty() {
+            int x = 9;
+            mixed result = ({ x foreach x in ({}) });
+            return ({result, x});
+        }
+        mixed filtered() {
+            int x = 9;
+            mixed result = ({ x foreach x in ({1, 2}) if 0 });
+            return ({result, x});
+        }
+        mixed nested() {
+            int x; int y;
+            return ({ 7, ({ ({ (catch { int tmp = x; }, x + y)
+                foreach y in ({3, 4}) }) foreach x in ({1, 2}) }), 8 });
+        }
+        mixed failure() {
+            int x;
+            return ({7, catch (({ x foreach x in 123 })), 9});
+        }
+        mixed projection_failure() {
+            int x;
+            return ({catch (({ 10 / (x - 2) foreach x in ({1, 2, 3}) })), x});
+        }
+        mixed same_target() {
+            mixed x = ({1, 2});
+            mixed result = ({x foreach x in x});
+            return ({result, x});
+        }
+        int mapping_values() {
+            int x;
+            mixed result = ({x + 1 foreach x in ([1: 2, 3: 4])});
+            return result[0] + result[1];
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    const auto run = [&](const char* method) {
+        lpcvm::Execution entry(runtime);
+        EXPECT_TRUE(program->lookup_method(method, &entry));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(int32_t{77});
+        EXPECT_EQ(entry.execute(control, stack), 1);
+        EXPECT_EQ(stack.size(), 2u);
+        EXPECT_EQ(std::get<int32_t>(stack[0]), 77);
+        EXPECT_TRUE(control.empty());
+        return std::get<LpcArrayRef>(stack.top());
+    };
+    const auto number = [](const lpcvm::svalue_t& item) -> int64_t {
+        return std::visit([](const auto& value) -> int64_t {
+            if constexpr (std::is_integral_v<std::decay_t<decltype(value)>>)
+                return static_cast<int64_t>(value);
+            return -1;
+        }, item.value);
+    };
+    const auto result = run("f");
+    ASSERT_EQ(result->size(), 4u);
+    EXPECT_EQ(number((*result)[0]), 11);
+    EXPECT_EQ(number((*result)[1]), 31);
+    EXPECT_EQ(number((*result)[2]), 30);
+    EXPECT_EQ(number((*result)[3]), 3);
+    const auto empty = run("empty");
+    ASSERT_EQ(empty->size(), 2u);
+    EXPECT_EQ(std::get<LpcArrayRef>((*empty)[0].value)->size(), 0u);
+    EXPECT_EQ(number((*empty)[1]), 9);
+    const auto filtered = run("filtered");
+    EXPECT_EQ(std::get<LpcArrayRef>((*filtered)[0].value)->size(), 0u);
+    EXPECT_EQ(number((*filtered)[1]), 2);
+    const auto nested = run("nested");
+    ASSERT_EQ(nested->size(), 3u);
+    EXPECT_EQ(number((*nested)[0]), 7);
+    EXPECT_EQ(number((*nested)[2]), 8);
+    const auto rows = std::get<LpcArrayRef>((*nested)[1].value);
+    ASSERT_EQ(rows->size(), 2u);
+    const auto first = std::get<LpcArrayRef>((*rows)[0].value);
+    const auto second = std::get<LpcArrayRef>((*rows)[1].value);
+    ASSERT_EQ(first->size(), 2u);
+    ASSERT_EQ(second->size(), 2u);
+    EXPECT_EQ(number((*first)[0]), 4);
+    EXPECT_EQ(number((*first)[1]), 5);
+    EXPECT_EQ(number((*second)[0]), 5);
+    EXPECT_EQ(number((*second)[1]), 6);
+    const auto failure = run("failure");
+    ASSERT_EQ(failure->size(), 3u);
+    EXPECT_EQ(number((*failure)[0]), 7);
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*failure)[1].value));
+    EXPECT_EQ(number((*failure)[2]), 9);
+    const auto projection_failure = run("projection_failure");
+    ASSERT_EQ(projection_failure->size(), 2u);
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*projection_failure)[0].value));
+    EXPECT_EQ(number((*projection_failure)[1]), 2);
+    const auto same_target = run("same_target");
+    const auto values = std::get<LpcArrayRef>((*same_target)[0].value);
+    ASSERT_EQ(values->size(), 2u);
+    EXPECT_EQ(number((*values)[0]), 1);
+    EXPECT_EQ(number((*values)[1]), 2);
+    EXPECT_EQ(number((*same_target)[1]), 2);
+    lpcvm::Execution mapping_entry(runtime);
+    ASSERT_TRUE(program->lookup_method("mapping_values", &mapping_entry));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(mapping_entry.execute(control, stack), 1);
+    EXPECT_EQ(number({stack.top()}), 8);
+}
+
+TEST(LpcCompilerTest, ArrayComprehensionStringsAndGrowth) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed f(mixed items) {
+            string s;
+            return ({ s + "!" foreach s in items });
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto items = runtime->make_container<LpcArrayRef>(100);
+    for (std::size_t i = 0; i < items->size(); ++i)
+        (*items)[i].value = runtime->make_shared_string(i % 2 ? "b" : "a");
+    lpcvm::Execution entry(runtime);
+    ASSERT_TRUE(program->lookup_method("f", &entry));
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    stack.push(items);
+    ASSERT_EQ(entry.execute(control, stack, 1), 1);
+    const auto result = std::get<LpcArrayRef>(stack.top());
+    ASSERT_EQ(result->size(), 100u);
+    for (std::size_t i = 0; i < result->size(); ++i)
+        EXPECT_EQ(std::get<LpcStringRef>((*result)[i].value)->view(), i % 2 ? "b!" : "a!");
+}
+
+TEST(LpcCompilerTest, ArrayComprehensionRequiresExistingVariable) {
+    for (const auto* source : {
+        "mixed f(mixed a) { return ({ x foreach x in a }); }",
+        "mixed f(mixed a) { int x; return ({ x foreach int x in a }); }",
+        "mixed f(mixed a) { return ({ 1 foreach f in a }); }",
+    }) {
+        SCOPED_TRACE(source);
+        LpcCompiler compiler;
+        EXPECT_FALSE(compiler.parse(source));
     }
 }
 
