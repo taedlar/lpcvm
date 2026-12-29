@@ -202,11 +202,13 @@ public:
     std::size_t size() const noexcept { return size_; }
 
     void resize(std::size_t new_size);
+    void append(lpcvm::svalue_t value);
     void clear() noexcept;
     lpcvm::svalue_t& operator[](std::size_t index) noexcept;
     const lpcvm::svalue_t& operator[](std::size_t index) const noexcept;
 
 private:
+    void reserve(std::size_t new_capacity);
     void visit_edges(EdgeVisitor visitor, void* context) const noexcept override;
     void clear_edges() noexcept override { clear(); }
     uint32_t& gc_ref_count() noexcept override { return container_reference_count(this); }

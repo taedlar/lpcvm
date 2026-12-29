@@ -129,6 +129,15 @@ namespace AST {
     struct ArrayLiteral {
         std::vector<ASTNode> elts;
     };
+    struct Comprehension {
+        std::shared_ptr<SymbolTable::Entry> target;
+        std::unique_ptr<ASTNode> value;
+        std::unique_ptr<ASTNode> collection;
+        std::unique_ptr<ASTNode> condition;
+    };
+    struct ArrayComprehension {
+        std::unique_ptr<Comprehension> clause;
+    };
     struct MappingLiteral {
         // Alternating key/value expressions in source order.
         std::vector<ASTNode> elts;
@@ -234,6 +243,7 @@ struct ASTNode {
         AST::Catch,
         AST::Destruct,
         AST::ArrayLiteral,
+        AST::ArrayComprehension,
         AST::MappingLiteral,
         AST::Index,
         AST::Environment,

@@ -161,6 +161,24 @@ TEST(LpcArrayTest, FactoryCreatesSharedContainers) {
     EXPECT_TRUE(runtime->make_container<LpcMappingRef>());
 }
 
+TEST(LpcArrayTest, AppendPreservesAliasedValuesAcrossGrowth) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto array = runtime->make_container<LpcArrayRef>(1);
+    (*array)[0].value = runtime->make_shared_string("value");
+    array->append((*array)[0]);
+    ASSERT_EQ(array->size(), 2u);
+    EXPECT_EQ(std::get<LpcStringRef>((*array)[1].value)->view(), "value");
+    array->resize(1);
+    array->append({int32_t{42}});
+    EXPECT_EQ(std::get<int32_t>((*array)[1].value), 42);
+    if constexpr (sizeof(std::size_t) > sizeof(uint32_t)) {
+        const auto too_large = static_cast<std::size_t>(UINT32_MAX) + 1;
+        EXPECT_THROW(array->resize(too_large), std::bad_array_new_length);
+        EXPECT_THROW((LpcArray{too_large}), std::bad_array_new_length);
+        EXPECT_EQ(array->size(), 2u);
+    }
+}
+
 TEST(LpcArrayTest, ContainerListSupportsRemovalAndReuse) {
     ManagedRuntime runtime;
     auto tail = runtime.make_container<LpcArrayRef>();

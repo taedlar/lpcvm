@@ -60,6 +60,8 @@ argument `1` retains the array and index beneath the loaded value.
 `F_STORE_INDEX 0` replaces `[array, index, value]` with the assigned value.
 Stores and array construction promote temporary strings and local string buffers
 to owned strings before putting them in the array.
+`F_ARRAY_APPEND 0` consumes `[array, value]`, promotes strings, and appends the
+value; array comprehensions use this alongside the ordinary iterator instructions.
 
 `F_AGGREGATE_MAPPING n` similarly consumes `n` key/value pairs and pushes a
 fabric-managed mapping. Keys and values are promoted to owned strings when
@@ -75,6 +77,9 @@ container, visited mapping keys, cursor, removal generation, key, and value.
 The next instruction pushes a success flag. Array traversal reads the live size;
 mapping traversal tracks visited keys and restarts its scan after removals that
 may move entries. Loop scope cleanup releases this state.
+`F_ITER_INIT_SINGLE` additionally accepts an object handle. Inventory iteration
+tracks weak visited handles and restarts from the first child when the
+environment's inventory generation changes; expired environments are empty.
 
 `F_COPY depth` duplicates a stack value (`0` selects the top), copying temporary
 string storage as needed. `F_ROTATE n` rotates the top `n` slots one place left.

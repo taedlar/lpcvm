@@ -98,6 +98,37 @@ static SValue container_value(const lpcvm::DataStack& stack, std::size_t slot,
     return value;
 }
 
+static bool next_inventory_iteration(lpcvm::DataStack& stack, std::size_t base,
+                                     const lpcvm::ObjectHandle& source, SValue& value) {
+    const auto* cursor = std::get_if<lpcvm::ObjectHandle>(&stack[base + 2]);
+    const auto* generation = std::get_if<uint64_t>(&stack[base + 3]);
+    if (!cursor || !generation)
+        throw std::runtime_error("Invalid object iteration state");
+    const auto environment = source.lock();
+    if (!environment)
+        return false;
+    const auto* visited = std::get_if<LpcMappingRef>(&stack[base + 1]);
+    if (!visited || !*visited)
+        throw std::runtime_error("Invalid object iteration state");
+    const auto current_generation = (*environment)->inventory_generation();
+    auto next = *generation == current_generation
+        ? *cursor : (*environment)->get_first_inventory();
+    bool found = false;
+    while (const auto object = next.lock()) {
+        auto current = next;
+        next = (*object)->get_next_inventory();
+        if (!(*visited)->find({current})) {
+            (*visited)->find_or_insert({current});
+            value = std::move(current);
+            found = true;
+            break;
+        }
+    }
+    stack.assign(base + 2, next);
+    stack.assign(base + 3, current_generation);
+    return found;
+}
+
 static void read_environment(lpcvm::DataStack& stack) {
     const auto* handle = std::get_if<lpcvm::ObjectHandle>(&stack.top());
     if (!handle)
@@ -1419,6 +1450,25 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             VM_DISPATCH();
         }
 
+        VM_HANDLER(F_ARRAY_APPEND) {
+            if (pc >= end_)
+                throw std::runtime_error("Missing array append argument");
+            oparg = (extended_arg << 8) | *pc++;
+            if (oparg != 0)
+                throw std::runtime_error("Invalid array append argument");
+            if (stack.size() < fp || stack.size() - fp < 2)
+                throw std::runtime_error("Evaluation stack underflow");
+            {
+                const auto base = stack.size() - 2;
+                const auto* array = std::get_if<LpcArrayRef>(&stack[base]);
+                if (!array || !*array)
+                    throw std::runtime_error("Array append requires an array");
+                (*array)->append({container_value(stack, base + 1, fabric_)});
+                stack.pop_n(2);
+            }
+            VM_DISPATCH();
+        }
+
         VM_HANDLER(F_AGGREGATE_MAPPING) {
             if (pc >= end_)
                 throw std::runtime_error("Missing mapping size argument");
@@ -1441,7 +1491,9 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             VM_DISPATCH();
         }
 
-        VM_HANDLER(F_ITER_INIT) {
+        VM_HANDLER(F_ITER_INIT)
+        VM_HANDLER(F_ITER_INIT_SINGLE) {
+            const bool single_target = pc[-1] == F_ITER_INIT_SINGLE;
             if (pc >= end_)
                 throw std::runtime_error("Missing iteration slot");
             oparg = (extended_arg << 8) | *pc++;
@@ -1452,6 +1504,9 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 const auto base = fp + oparg;
                 const auto* array = std::get_if<LpcArrayRef>(&stack[base]);
                 const auto* mapping = std::get_if<LpcMappingRef>(&stack[base]);
+                const auto* object = std::get_if<lpcvm::ObjectHandle>(&stack[base]);
+                SValue cursor = uint64_t{0};
+                uint64_t generation = 0;
                 if (array && *array) {
                     stack.assign(base + 1, std::monostate{});
                 } else if (mapping && *mapping) {
@@ -1459,11 +1514,25 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                         throw std::runtime_error("Mapping iteration requires a fabric");
                     auto visited = fabric_->make_container<LpcMappingRef>(0);
                     stack.assign(base + 1, visited);
+                } else if (object) {
+                    if (!single_target)
+                        throw std::runtime_error("Object iteration requires one target");
+                    cursor = lpcvm::ObjectHandle{};
+                    if (const auto environment = object->lock()) {
+                        if (!fabric_)
+                            throw std::runtime_error("Object iteration requires a fabric");
+                        auto visited = fabric_->make_container<LpcMappingRef>(0);
+                        stack.assign(base + 1, visited);
+                        cursor = (*environment)->get_first_inventory();
+                        generation = (*environment)->inventory_generation();
+                    } else {
+                        stack.assign(base + 1, std::monostate{});
+                    }
                 } else {
-                    throw std::runtime_error("Iteration requires an array or mapping");
+                    throw std::runtime_error("Iteration requires an array, mapping, or object");
                 }
-                stack.assign(base + 2, uint64_t{0});
-                stack.assign(base + 3, uint64_t{0});
+                stack.assign(base + 2, cursor);
+                stack.assign(base + 3, generation);
                 stack.assign(base + 4, std::monostate{});
                 stack.assign(base + 5, std::monostate{});
             }
@@ -1514,8 +1583,10 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     }
                     stack.assign(base + 2, next);
                     stack.assign(base + 3, current_generation);
+                } else if (const auto* ref = std::get_if<lpcvm::ObjectHandle>(&stack[base])) {
+                    found = next_inventory_iteration(stack, base, *ref, value);
                 } else {
-                    throw std::runtime_error("Iteration requires an array or mapping");
+                    throw std::runtime_error("Iteration requires an array, mapping, or object");
                 }
                 if (found) {
                     stack.assign(base + 4, key);

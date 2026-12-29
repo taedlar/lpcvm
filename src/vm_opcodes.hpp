@@ -65,6 +65,8 @@
     X(F_ENVIRONMENT) \
     X(F_CONTAINS) \
     X(F_MOVE_OBJECT) \
+    X(F_ARRAY_APPEND) \
+    X(F_ITER_INIT_SINGLE) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -92,9 +94,11 @@
 /// F_LOAD_INDEX: [container, index] -> [value] (0), or [container, index, value] (1).
 /// F_STORE_INDEX: [container, index, value] -> [value]; argument must be zero.
 /// F_AGGREGATE_MAPPING n consumes n key/value pairs in source order and pushes a mapping.
+/// F_ARRAY_APPEND 0 consumes [array, value], appending an owned value to the array.
 /// F_ITER_INIT n initializes six frame-local slots starting at n: container, visited
 /// keys, cursor, removal generation, key, and value. F_ITER_NEXT n updates the key
 /// and value slots and pushes a boolean indicating whether an entry was found.
+/// F_ITER_INIT_SINGLE also permits an object handle and iterates direct inventory.
 /// F_CATCH_BEGIN saves a handler at the unsigned forward offset from the next instruction.
 /// F_CATCH_END removes the innermost handler in the current frame; its argument is zero.
 /// F_DESTRUCT replaces an object handle on top of the stack with void after

@@ -507,6 +507,7 @@ public:
     ObjectHandle get_environment() const noexcept;
     ObjectHandle get_first_inventory() const noexcept;
     ObjectHandle get_next_inventory() const noexcept;
+    uint64_t inventory_generation() const noexcept;
 
     friend bool move_object(ObjectHandle obj, ObjectHandle env_obj);
     friend void eject_object(ObjectHandle obj) noexcept;

@@ -313,8 +313,10 @@ TEST(VMExecutorTest, IterationRejectsMalformedBytecode) {
     auto fabric = std::make_shared<ManagedRuntime>();
     for (const std::vector<uint8_t>& bytecode : {
             std::vector<uint8_t>{F_ITER_INIT},
+            std::vector<uint8_t>{F_ITER_INIT_SINGLE},
             std::vector<uint8_t>{F_ITER_NEXT},
             std::vector<uint8_t>{F_PUSH_N, 5, F_ITER_INIT, 0},
+            std::vector<uint8_t>{F_PUSH_N, 5, F_ITER_INIT_SINGLE, 0},
             std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_NEXT, 1},
             std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_INIT, 0},
             std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_NEXT, 0}}) {
@@ -636,6 +638,11 @@ TEST(VMExecutorTest, ErrorsWithoutSourceLocationsAreWrapped) {
         {F_AGGREGATE_ARRAY},
         {F_AGGREGATE_ARRAY, 1},
         {F_AGGREGATE_ARRAY, 0},
+        {F_ARRAY_APPEND},
+        {F_ARRAY_APPEND, 1},
+        {F_ARRAY_APPEND, 0},
+        {F_PUSH_N, 2, F_ARRAY_APPEND, 0},
+        {F_PUSH_N, 2, F_EXTENDED_ARG, 1, F_ARRAY_APPEND, 0},
         {F_AGGREGATE_MAPPING},
         {F_AGGREGATE_MAPPING, 1},
         {F_AGGREGATE_MAPPING, 0},

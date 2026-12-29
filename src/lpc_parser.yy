@@ -168,7 +168,7 @@
 %type <ASTNode> do_stmt for_stmt foreach_stmt foreach_target foreach_targets if_stmt opt_else_stmt return_stmt while_stmt
 %type <ASTNode> switch_stmt label destruct_stmt
 %type <ASTNode> expr_or_block const_expr comma_expr lvalue expr0 expr4
-%type <ASTNode> aggregation expr_list assoc_list
+%type <ASTNode> aggregation expr_list assoc_list opt_comprehension_filter
 %type <ASTNode> catch_clause function_call arg_list arguments argument kwarg
 %type <ASTNode> opt_init_list
 
@@ -1075,11 +1075,28 @@ assoc_list
         }
     ;
 
+opt_comprehension_filter
+    : %empty
+        { ASSIGN_AST($$, @$, std::monostate{}); }
+    | L_IF expr0
+        { $$ = $2; }
+    ;
+
 aggregation
     : L_ARRAY_OPEN '}' ')'
         { ASSIGN_AST($$, @$, AST::ArrayLiteral{}); }
     | L_ARRAY_OPEN expr_list '}' ')'
         { ASSIGN_AST($$, @$, AST::ArrayLiteral{ std::move(std::get<AST::List>($2.node).elts) }); }
+    | L_ARRAY_OPEN expr0 L_FOREACH defined_id L_IN expr0 opt_comprehension_filter '}' ')'
+        {
+            if ($4->signature.b.is_function || $4->signature.b.data_type == T_RESOURCE ||
+                $4->signature.b.data_type == T_INHERITANCE || !$4->value)
+                throw parse_error("Comprehension target must be a variable", @4, yyget_extra(yyscanner));
+            ASSIGN_AST($$, @$, AST::ArrayComprehension{std::make_unique<AST::Comprehension>(
+                AST::Comprehension{$4, std::make_unique<ASTNode>(std::move($2)),
+                    std::make_unique<ASTNode>(std::move($6)),
+                    std::make_unique<ASTNode>(std::move($7))})});
+        }
     | L_MAPPING_OPEN assoc_list ']' ')'
         { ASSIGN_AST($$, @$, AST::MappingLiteral{ std::move(std::get<AST::List>($2.node).elts) }); }
     | L_MAPPING_OPEN ']' ')'
