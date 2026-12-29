@@ -174,6 +174,7 @@
 
 %type <SymbolSignature> storage_or_type typed_storage
 %type <SymbolSignature> type_modifier_list opt_star
+%type <AST::ComprehensionTargets> comprehension_targets
 
 %type <std::shared_ptr<SymbolTable::Entry>> function_head new_param defined_id comprehension_target
 
@@ -1092,22 +1093,29 @@ comprehension_target
         }
     ;
 
+comprehension_targets
+    : comprehension_target
+        { $$ = {nullptr, std::move($1)}; }
+    | comprehension_target ',' comprehension_target
+        { $$ = {std::move($1), std::move($3)}; }
+    ;
+
 aggregation
     : L_ARRAY_OPEN '}' ')'
         { ASSIGN_AST($$, @$, AST::ArrayLiteral{}); }
     | L_ARRAY_OPEN expr_list '}' ')'
         { ASSIGN_AST($$, @$, AST::ArrayLiteral{ std::move(std::get<AST::List>($2.node).elts) }); }
-    | L_ARRAY_OPEN expr0 L_FOREACH comprehension_target L_IN expr0 opt_comprehension_filter '}' ')'
+    | L_ARRAY_OPEN expr0 L_FOREACH comprehension_targets L_IN expr0 opt_comprehension_filter '}' ')'
         {
             ASSIGN_AST($$, @$, AST::ArrayComprehension{std::make_unique<AST::Comprehension>(
-                AST::Comprehension{$4, std::make_unique<ASTNode>(std::move($2)),
+                AST::Comprehension{std::move($4), std::make_unique<ASTNode>(std::move($2)),
                     std::make_unique<ASTNode>(std::move($6)),
                     std::make_unique<ASTNode>(std::move($7)), nullptr})});
         }
-    | L_MAPPING_OPEN expr0 ':' expr0 L_FOREACH comprehension_target L_IN expr0 opt_comprehension_filter ']' ')'
+    | L_MAPPING_OPEN expr0 ':' expr0 L_FOREACH comprehension_targets L_IN expr0 opt_comprehension_filter ']' ')'
         {
             ASSIGN_AST($$, @$, AST::MappingComprehension{std::make_unique<AST::Comprehension>(
-                AST::Comprehension{$6, std::make_unique<ASTNode>(std::move($4)),
+                AST::Comprehension{std::move($6), std::make_unique<ASTNode>(std::move($4)),
                     std::make_unique<ASTNode>(std::move($8)),
                     std::make_unique<ASTNode>(std::move($9)),
                     std::make_unique<ASTNode>(std::move($2))})});

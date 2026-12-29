@@ -171,7 +171,7 @@ void Bytecode::emit_variable_store(const AST::Variable& var) {
 }
 
 void Bytecode::emit_comprehension(const AST::Comprehension& clause, const ASTNode& expr, bool mapping) {
-    if (!clause.target || !clause.value || !clause.collection || !clause.condition ||
+    if (!clause.targets.value || !clause.value || !clause.collection || !clause.condition ||
         mapping != static_cast<bool>(clause.key))
         throw std::runtime_error("Invalid comprehension AST");
     if (stack_depth_ > UINT32_MAX - 7)
@@ -185,12 +185,17 @@ void Bytecode::emit_comprehension(const AST::Comprehension& clause, const ASTNod
     emit(F_STORE_LOCAL, state_slot);
     emit(F_POP_N, 1);
     set_source_location(expr);
-    emit(F_ITER_INIT_SINGLE, state_slot);
+    emit(clause.targets.key ? F_ITER_INIT : F_ITER_INIT_SINGLE, state_slot);
     const auto top = position();
     emit(F_ITER_NEXT, state_slot);
     const auto done = emit_jump(F_JUMP_IF_FALSE);
+    if (clause.targets.key) {
+        emit(F_LOAD_LOCAL, state_slot + 4);
+        emit_variable_store(AST::Variable{clause.targets.key});
+        emit(F_POP_N, 1);
+    }
     emit(F_LOAD_LOCAL, state_slot + 5);
-    emit_variable_store(AST::Variable{clause.target});
+    emit_variable_store(AST::Variable{clause.targets.value});
     emit(F_POP_N, 1);
     std::optional<std::size_t> skip;
     if (!std::holds_alternative<std::monostate>(clause.condition->node)) {

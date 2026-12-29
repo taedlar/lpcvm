@@ -129,8 +129,12 @@ namespace AST {
     struct ArrayLiteral {
         std::vector<ASTNode> elts;
     };
+    struct ComprehensionTargets {
+        std::shared_ptr<SymbolTable::Entry> key;
+        std::shared_ptr<SymbolTable::Entry> value;
+    };
     struct Comprehension {
-        std::shared_ptr<SymbolTable::Entry> target;
+        ComprehensionTargets targets;
         std::unique_ptr<ASTNode> value;
         std::unique_ptr<ASTNode> collection;
         std::unique_ptr<ASTNode> condition;
