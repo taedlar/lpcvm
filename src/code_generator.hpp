@@ -70,6 +70,7 @@ namespace lpcvm {
         void leave_locals(const AST::Block& block, uint32_t parameters = 0);
         uint32_t local_slot(uint32_t index) const;
         void emit_operand(const ASTNode& expr, std::size_t pending);
+        void emit_comprehension(const AST::Comprehension& clause, const ASTNode& expr, bool mapping);
         void emit_call(Opcode op, const AST::List& args, const ASTNode& expr);
         std::size_t emit_control_jump(const ControlContext& target);
         void emit_string_terms(const std::vector<const ASTNode*>& terms, const ASTNode& expr);

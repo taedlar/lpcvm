@@ -267,13 +267,32 @@ static void ast_dump(const ASTNode* ast, bool newline, const SymbolTable* global
             std::cout << ")";
         },
         [&](const AST::ArrayComprehension& array) {
-            std::cout << "AST::ArrayComprehension(target = \"" << array.clause->target->name << "\", value = ";
+            std::cout << "AST::ArrayComprehension(";
+            if (array.clause->targets.key)
+                std::cout << "key_target = \"" << array.clause->targets.key->name << "\", ";
+            std::cout << "target = \"" << array.clause->targets.value->name << "\", value = ";
             ast_dump(array.clause->value.get(), false, globals);
             std::cout << ", collection = ";
             ast_dump(array.clause->collection.get(), false, globals);
             if (!std::holds_alternative<std::monostate>(array.clause->condition->node)) {
                 std::cout << ", condition = ";
                 ast_dump(array.clause->condition.get(), false, globals);
+            }
+            std::cout << ")";
+        },
+        [&](const AST::MappingComprehension& mapping) {
+            std::cout << "AST::MappingComprehension(";
+            if (mapping.clause->targets.key)
+                std::cout << "key_target = \"" << mapping.clause->targets.key->name << "\", ";
+            std::cout << "target = \"" << mapping.clause->targets.value->name << "\", key = ";
+            ast_dump(mapping.clause->key.get(), false, globals);
+            std::cout << ", value = ";
+            ast_dump(mapping.clause->value.get(), false, globals);
+            std::cout << ", collection = ";
+            ast_dump(mapping.clause->collection.get(), false, globals);
+            if (!std::holds_alternative<std::monostate>(mapping.clause->condition->node)) {
+                std::cout << ", condition = ";
+                ast_dump(mapping.clause->condition.get(), false, globals);
             }
             std::cout << ")";
         },

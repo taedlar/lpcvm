@@ -64,9 +64,14 @@ declared and is assigned each value, just as in `foreach`; it retains its last
 assigned value afterwards, or its original value if the collection is empty.
 The collection is evaluated once. For each value, the condition is evaluated
 first; the expression is evaluated and appended only when the condition is
-true. The result is a new array. Collections and mutation during traversal
-follow the `foreach` rules below; two-target iteration and declarations inside
-the comprehension are not supported.
+true. The result is a new array. Two existing variables can be used as in
+`({key + value foreach key, value in collection})`: they receive an array
+index and value or a mapping key and value, in that order. Both retain their
+last assigned values, including values skipped by the filter. Both values are
+read before the variables are assigned from left to right. Comprehension targets
+must be variables; indexed targets and declarations are not supported. Two-target
+object inventory iteration is not supported.
+Collections and mutation during traversal follow the `foreach` rules below.
 `array[index]` reads an element and can be used with `=`, compound assignments,
 and prefix or postfix `++`/`--`. Indexes must be nonnegative integers smaller
 than the array size; invalid types and out-of-range accesses raise errors.
@@ -79,6 +84,14 @@ stored in arrays have owned storage independent of local string buffers.
 ### Mappings
 
 Mapping literals use `([key: value, ...])`, including `([])` for an empty mapping.
+Mapping comprehensions use `([key: value foreach variable in collection])`
+and accept the same optional `if condition` and iteration rules as array
+comprehensions, including two targets such as
+`([value: key foreach key, value in collection])`. For each accepted item the
+key is evaluated before the value, then stored in a new mapping. If keys
+compare equal, the last value wins.
+Consequently, the winning value is unspecified when the source iteration order
+is unspecified.
 `mapping[key]` supports reads, assignment, compound assignment, and prefix or
 postfix `++`/`--`, with the same evaluation order as array indexing. Reads of
 missing keys return an empty value (`std::monostate`) without inserting a key;

@@ -60,6 +60,9 @@ static void reject_nested_switch_labels(const ASTNode& node) {
             if (v.clause) { visit(v.clause->value); visit(v.clause->collection); visit(v.clause->condition); }
         },
         [&](const AST::MappingLiteral& v) { for (const auto& elt : v.elts) reject_nested_switch_labels(elt); },
+        [&](const AST::MappingComprehension& v) {
+            if (v.clause) { visit(v.clause->key); visit(v.clause->value); visit(v.clause->collection); visit(v.clause->condition); }
+        },
         [&](const AST::Index& v) { visit(v.container); visit(v.index); },
         [&](const AST::Environment& v) { visit(v.object); },
         [&](const AST::Contains& v) { visit(v.object); visit(v.environment); },
@@ -165,6 +168,57 @@ void Bytecode::emit_variable_store(const AST::Variable& var) {
         options_.use_local_string_buffer && is_scalar_string(var) ? F_STORE_LOCAL_BUFFER : F_STORE_LOCAL;
     const auto index = std::get<uint32_t>(*var.entry->value);
     emit(op, local ? local_slot(index) : index);
+}
+
+void Bytecode::emit_comprehension(const AST::Comprehension& clause, const ASTNode& expr, bool mapping) {
+    if (!clause.targets.value || !clause.value || !clause.collection || !clause.condition ||
+        mapping != static_cast<bool>(clause.key))
+        throw std::runtime_error("Invalid comprehension AST");
+    if (stack_depth_ > UINT32_MAX - 7)
+        throw std::length_error("Stack frame too large");
+    const auto result_slot = stack_depth_;
+    const auto state_slot = result_slot + 1;
+    emit(mapping ? F_AGGREGATE_MAPPING : F_AGGREGATE_ARRAY, 0);
+    emit(F_PUSH_N, 6);
+    stack_depth_ += 7;
+    emit_expression(*clause.collection);
+    emit(F_STORE_LOCAL, state_slot);
+    emit(F_POP_N, 1);
+    set_source_location(expr);
+    emit(clause.targets.key ? F_ITER_INIT : F_ITER_INIT_SINGLE, state_slot);
+    const auto top = position();
+    emit(F_ITER_NEXT, state_slot);
+    const auto done = emit_jump(F_JUMP_IF_FALSE);
+    if (clause.targets.key) {
+        emit(F_LOAD_LOCAL, state_slot + 4);
+        emit_variable_store(AST::Variable{clause.targets.key});
+        emit(F_POP_N, 1);
+    }
+    emit(F_LOAD_LOCAL, state_slot + 5);
+    emit_variable_store(AST::Variable{clause.targets.value});
+    emit(F_POP_N, 1);
+    std::optional<std::size_t> skip;
+    if (!std::holds_alternative<std::monostate>(clause.condition->node)) {
+        emit_expression(*clause.condition);
+        skip = emit_jump(F_JUMP_IF_FALSE);
+    }
+    emit(F_LOAD_LOCAL, result_slot);
+    if (mapping)
+        emit_operand(*clause.key, 1);
+    emit_operand(*clause.value, mapping ? 2 : 1);
+    set_source_location(expr);
+    if (mapping) {
+        emit(F_STORE_INDEX);
+        emit(F_POP_N, 1);
+    } else {
+        emit(F_ARRAY_APPEND);
+    }
+    if (skip)
+        patch_jump(*skip);
+    emit_jump_to(F_JUMP, top);
+    patch_jump(done);
+    emit(F_POP_N, 6);
+    stack_depth_ -= 7;
 }
 
 void Bytecode::emit_switch(const AST::Switch& switch_stmt) {
@@ -531,42 +585,14 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             emit(F_AGGREGATE_ARRAY, array.elts.size());
         },
         [&](const AST::ArrayComprehension& array) {
-            if (!array.clause || !array.clause->target || !array.clause->value ||
-                !array.clause->collection || !array.clause->condition)
+            if (!array.clause)
                 throw std::runtime_error("Invalid array comprehension AST");
-            if (stack_depth_ > UINT32_MAX - 7)
-                throw std::length_error("Stack frame too large");
-            const auto result_slot = stack_depth_;
-            const auto state_slot = result_slot + 1;
-            emit(F_AGGREGATE_ARRAY, 0);
-            emit(F_PUSH_N, 6);
-            stack_depth_ += 7;
-            emit_expression(*array.clause->collection);
-            emit(F_STORE_LOCAL, state_slot);
-            emit(F_POP_N, 1);
-            set_source_location(expr);
-            emit(F_ITER_INIT_SINGLE, state_slot);
-            const auto top = position();
-            emit(F_ITER_NEXT, state_slot);
-            const auto done = emit_jump(F_JUMP_IF_FALSE);
-            emit(F_LOAD_LOCAL, state_slot + 5);
-            emit_variable_store(AST::Variable{array.clause->target});
-            emit(F_POP_N, 1);
-            std::optional<std::size_t> skip;
-            if (!std::holds_alternative<std::monostate>(array.clause->condition->node)) {
-                emit_expression(*array.clause->condition);
-                skip = emit_jump(F_JUMP_IF_FALSE);
-            }
-            emit(F_LOAD_LOCAL, result_slot);
-            emit_operand(*array.clause->value, 1);
-            set_source_location(expr);
-            emit(F_ARRAY_APPEND);
-            if (skip)
-                patch_jump(*skip);
-            emit_jump_to(F_JUMP, top);
-            patch_jump(done);
-            emit(F_POP_N, 6);
-            stack_depth_ -= 7;
+            emit_comprehension(*array.clause, expr, false);
+        },
+        [&](const AST::MappingComprehension& mapping) {
+            if (!mapping.clause)
+                throw std::runtime_error("Invalid mapping comprehension AST");
+            emit_comprehension(*mapping.clause, expr, true);
         },
         [&](const AST::Index& index) {
             emit_expression(*index.container);
