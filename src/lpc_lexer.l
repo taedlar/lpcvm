@@ -141,13 +141,13 @@ RAW_DELIMITER [\x21-\x27\x2a-\x5b\x5d-\x7e]{0,16}
 "string"        { return yy::LpcParser::make_L_TYPE(LpcDataType::T_STRING, yyextra->location); }
 "mixed"         { return yy::LpcParser::make_L_TYPE(LpcDataType::T_MIXED, yyextra->location); }
 
-"const"         { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_const = 1}}, yyextra->location); }
-"auto"          { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_static = 0}}, yyextra->location); }
-"static"        { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_static = 1}}, yyextra->location); }
-"private"       { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_private = 1}}, yyextra->location); }
-"public"        { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_public = 1}}, yyextra->location); }
-"virtual"       { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_nomask = 0}}, yyextra->location); }
-"nomask"|"final" { return yy::LpcParser::make_L_TYPE_MODIFIER({.b = {.is_nomask = 1}}, yyextra->location); }
+"const"         { return yy::LpcParser::make_L_TYPE_MODIFIER({.signature = {.b = {.is_const = 1}}}, yyextra->location); }
+"auto"          { return yy::LpcParser::make_L_TYPE_MODIFIER({}, yyextra->location); }
+"static"        { return yy::LpcParser::make_L_TYPE_MODIFIER({.signature = {.b = {.is_static = 1}}}, yyextra->location); }
+"private"       { return yy::LpcParser::make_L_TYPE_MODIFIER({.private_specified = true}, yyextra->location); }
+"public"        { return yy::LpcParser::make_L_TYPE_MODIFIER({.signature = {.b = {.is_public = 1}}}, yyextra->location); }
+"virtual"       { return yy::LpcParser::make_L_TYPE_MODIFIER({}, yyextra->location); }
+"nomask"|"final" { return yy::LpcParser::make_L_TYPE_MODIFIER({.signature = {.b = {.is_nomask = 1}}}, yyextra->location); }
 
 "self"          { return yy::LpcParser::make_L_SELF(yyextra->location); }
 "true"          { return yy::LpcParser::make_L_INTEGER(1, yyextra->location); }

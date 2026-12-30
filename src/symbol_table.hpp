@@ -16,6 +16,7 @@
 /// @brief Enumerates the basic data types available in the LPC language.
 enum LpcDataType {
     T_VOID = 0, // for function return type
+    T_STATUS, // LPC object state with true/false values or native query_status queries
     T_INT,
     T_FLOAT,
     T_DOUBLE,
@@ -23,9 +24,8 @@ enum LpcDataType {
     T_MAPPING,
     T_OBJECT,
     T_MIXED,
-    T_RESOURCE, // for mounted resources, represented as a lpcvm::ObjectRef
+    T_RESOURCE, // for mounted resources (VM object, represented as a lpcvm::ObjectRef)
     T_INHERITANCE, // for inherited object class
-    T_STATUS, // object-local Boolean status
     T_VARARG = 0xf // for catch-all argument collection (keyword arguments and surplus positional arguments)
 };
 
@@ -41,8 +41,7 @@ typedef union symbol_signature_u {
         uint32_t is_array : 1;
         uint32_t is_const : 1; // indicates if the symbol is a compile-time constant
         uint32_t is_static : 1; // storage class specifier
-        uint32_t is_public : 1; // visibility specifier
-        uint32_t is_private : 1; // explicit private visibility
+        uint32_t is_public : 1; // public visibility
         uint32_t is_nomask : 1; // indicates if the symbol cannot be overridden by derived classes
         uint32_t referenced : 1; // indicates if the symbol has been referenced
     } b;

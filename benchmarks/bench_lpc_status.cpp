@@ -12,7 +12,7 @@ void status_read(benchmark::State& state, bool use_method) {
     LpcCompiler compiler;
     compiler.use_fabric(runtime);
     const auto source = use_method ? R"(
-        status ready = 1;
+        public status ready = 1;
         int get_ready() { return ready; }
         int run(object target, int n) {
             int sum = 0;
@@ -20,7 +20,7 @@ void status_read(benchmark::State& state, bool use_method) {
             return sum;
         }
     )" : R"(
-        status ready = 1;
+        public status ready = 1;
         int get_ready() { return ready; }
         int run(object target, int n) {
             int sum = 0;

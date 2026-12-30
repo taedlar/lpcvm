@@ -1077,7 +1077,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                         if (std::holds_alternative<std::monostate>(stack[key_slot])) {
                             if (saw_keyword)
                                 throw std::runtime_error("Positional initializer after keyword initializer");
-                            while (positional < names.size() && names[positional].empty())
+                            while (positional < names.size() &&
+                                   (!names[positional] || names[positional]->empty()))
                                 ++positional;
                             if (positional == names.size())
                                 throw std::runtime_error("Too many positional object initializers");
@@ -1087,13 +1088,15 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                             if (!is_string(stack[key_slot]))
                                 throw std::runtime_error("Object initializer name must be a string");
                             const auto name = stack.string_at(key_slot);
-                            const auto found = std::find(names.begin(), names.end(), name);
+                            const auto found = std::find_if(names.begin(), names.end(), [&](const auto& candidate) {
+                                return candidate && candidate->view() == name;
+                            });
                             if (found == names.end() || name.empty())
                                 throw std::runtime_error("Unknown object initializer: " + std::string(name));
                             index = static_cast<std::size_t>(found - names.begin());
                         }
                         if (assigned[index])
-                            throw std::runtime_error("Duplicate object initializer: " + names[index]);
+                            throw std::runtime_error("Duplicate object initializer: " + std::string(names[index]->view()));
                         assigned[index] = true;
                         initializers.emplace_back(index, source_object->program()->is_status_variable(index)
                             ? SValue(int32_t{is_truthy(stack[key_slot + 1]) ? 1 : 0})

@@ -613,7 +613,7 @@ TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
 
 TEST_F(SandboxFileTest, PackageInitializersNormalizeStatuses) {
     std::ofstream(root / "std/player.lpc") <<
-        "status ready = 1; int count; status seen; int get_count() { return count; }";
+        "public status ready = 1; int count; public status seen; int get_count() { return count; }";
     auto sandbox = std::make_shared<Sandbox>(root);
     LpcCompiler compiler;
     compiler.use_fabric(sandbox);
@@ -639,7 +639,7 @@ TEST_F(SandboxFileTest, PackageInitializersNormalizeStatuses) {
 }
 
 TEST_F(SandboxFileTest, StatusQueryLoadsLpcModule) {
-    std::ofstream(root / "std/module.lpc") << "status ready = 1;";
+    std::ofstream(root / "std/module.lpc") << "public status ready = 1;";
     auto sandbox = std::make_shared<Sandbox>(root);
     LpcCompiler compiler;
     compiler.use_fabric(sandbox);

@@ -26,6 +26,7 @@ struct ManagedRuntime;
 class ObjectClass {
 public:
 
+    // A constant table is required to intern variable and status names from globals.
     ObjectClass(std::size_t num_vars = 0, ConstTable* consts = nullptr, SymbolTable* globals = nullptr);
     ~ObjectClass() = default;
 
@@ -37,7 +38,7 @@ public:
     const LpcStringRef& get_mount_name(std::size_t index) const { return mount_names_.at(index); }
     std::size_t num_variables() const { return num_variables_; }
     std::size_t num_variables_inheriting() const;
-    const std::vector<std::string>& variable_names() const { return variable_names_; }
+    const std::vector<LpcStringRef>& variable_names() const { return variable_names_; }
     bool is_status_variable(std::size_t index) const;
     std::optional<std::size_t> lookup_status(std::string_view name) const;
     void initialize_status_defaults(ObjectState& state, std::size_t base = 0) const;
@@ -128,7 +129,8 @@ public:
     };
     std::size_t num_inherits() const { return inherits_.size(); }
     const Inheritance& get_inherit(std::size_t index) const { return inherits_.at(index); }
-    void inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature = {});
+    void inherit_from(std::shared_ptr<ObjectClass> parent);
+    void inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature);
 
 private:
     friend class LpcCompiler;
@@ -146,12 +148,24 @@ private:
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;
     std::size_t num_variables_; // (not including inherited variables)
-    std::vector<std::string> variable_names_; // indexed by local variable slot
+    std::vector<LpcStringRef> variable_names_; // indexed by local variable slot; null for unnamed slots
     struct Status {
         std::size_t index;
-        bool is_private;
+        bool is_public;
     };
-    std::map<std::string, Status, std::less<>> statuses_;
+    struct StringRefLess {
+        using is_transparent = void;
+        bool operator()(const LpcStringRef& lhs, const LpcStringRef& rhs) const {
+            return lhs->view() < rhs->view();
+        }
+        bool operator()(const LpcStringRef& lhs, std::string_view rhs) const {
+            return lhs->view() < rhs;
+        }
+        bool operator()(std::string_view lhs, const LpcStringRef& rhs) const {
+            return lhs < rhs->view();
+        }
+    };
+    std::map<LpcStringRef, Status, StringRefLess> statuses_;
     struct StateLayoutCache {
         std::shared_ptr<const ObjectStateLayout> layout;
         uint64_t epoch;

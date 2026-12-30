@@ -291,7 +291,7 @@ TEST_F(NativeCallTest, StatusInitializerSupportsCatchLocalsAndMounts) {
     LpcCompiler compiler;
     compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
-        status caught = catch {
+        public status caught = catch {
             int local = 0;
             mount ("test" => M);
             local = M::value();

@@ -27,6 +27,9 @@ constants, and method bindings that locate function bytecode ranges. `ObjectStat
 holds mutable value slots separately, so multiple instances can share program
 code and constants. Blueprint registration, cloning, and hot-reloading are
 higher-level uses of this separation, described in [lpcvm.md](lpcvm.md).
+Variable and status names use fabric-interned `LpcStringRef` values, shared
+across program images in the same fabric and retained by the program image.
+Unnamed variable slots have null name references.
 
 Each instruction determines which inputs it needs: constant loads require a
 constant pool, global-slot access requires mutable state, and string creation

@@ -95,15 +95,23 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
     if (globals) {
         variable_names_.resize(num_vars);
         for (const auto& [name, entry] : globals->symbols()) {
-            if (!entry->signature.b.is_function && !entry->signature.b.is_const &&
+            const bool variable = !entry->signature.b.is_function && !entry->signature.b.is_const &&
                 entry->signature.b.data_type != T_RESOURCE &&
                 entry->signature.b.data_type != T_INHERITANCE && entry->value &&
-                std::holds_alternative<uint32_t>(*entry->value))
-                variable_names_.at(std::get<uint32_t>(*entry->value)) = name;
-            if (entry->signature.b.data_type == T_STATUS && entry->value &&
-                std::holds_alternative<uint32_t>(*entry->value))
-                statuses_.emplace(name, Status{std::get<uint32_t>(*entry->value),
-                                               static_cast<bool>(entry->signature.b.is_private)});
+                std::holds_alternative<uint32_t>(*entry->value);
+            const bool status = entry->signature.b.data_type == T_STATUS && entry->value &&
+                std::holds_alternative<uint32_t>(*entry->value);
+            if (variable || status) {
+                if (!consts)
+                    throw std::invalid_argument("Object class names require a constant table");
+                auto interned = consts->intern_string(name);
+                const auto index = std::get<uint32_t>(*entry->value);
+                if (variable)
+                    variable_names_.at(index) = interned;
+                if (status)
+                    statuses_.emplace(std::move(interned), Status{index,
+                        static_cast<bool>(entry->signature.b.is_public)});
+            }
         }
     }
     if (consts) {
@@ -124,10 +132,10 @@ bool ObjectClass::is_status_variable(std::size_t index) const {
 
 std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) const {
     if (const auto it = statuses_.find(name); it != statuses_.end())
-        return it->second.is_private ? std::nullopt : std::optional<std::size_t>(it->second.index);
+        return it->second.is_public ? std::optional<std::size_t>(it->second.index) : std::nullopt;
     for (std::size_t i = inherits_.size(); i > 0; --i) {
         const auto& edge = inherits_[i - 1];
-        if (edge.signature.b.is_private)
+        if (!edge.signature.b.is_public)
             continue;
         if (!edge.parent || edge.variable_base < 0)
             throw std::runtime_error("Inheritance has not been resolved");
@@ -201,6 +209,12 @@ std::size_t ObjectClass::num_variables_inheriting() const {
     return total;
 }
 
+void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent) {
+    SymbolSignature signature{};
+    signature.b.is_public = 1;
+    inherit_from(std::move(parent), signature);
+}
+
 void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature) {
     if (!parent)
         throw std::invalid_argument("Inheritance parent must not be null");
@@ -237,7 +251,7 @@ bool ObjectClass::resolve_method(std::string_view name, VirtualTable::Binding& b
     }
     const auto search_parent = [&](std::size_t index) {
         const auto& edge = inherits_.at(index);
-        if (!static_lookup && edge.signature.b.is_private)
+        if (!static_lookup && !edge.signature.b.is_public)
             return false;
         if (!edge.parent || edge.variable_base < 0)
             throw std::runtime_error("Inheritance has not been resolved");

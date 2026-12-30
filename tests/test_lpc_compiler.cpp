@@ -567,8 +567,8 @@ TEST(LpcCompilerTest, RetainsDirectInheritanceSlotsAndModifiers) {
     const auto& first = program->get_inherit(0);
     const auto& second = program->get_inherit(1);
     const auto& third = program->get_inherit(2);
-    EXPECT_FALSE(first.signature.b.is_private);
-    EXPECT_TRUE(second.signature.b.is_private);
+    EXPECT_TRUE(first.signature.b.is_public);
+    EXPECT_FALSE(second.signature.b.is_public);
     EXPECT_TRUE(third.signature.b.is_public);
     EXPECT_TRUE(third.signature.b.is_nomask);
     for (std::size_t i = 0; i < program->num_inherits(); ++i) {

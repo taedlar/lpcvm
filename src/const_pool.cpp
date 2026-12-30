@@ -27,6 +27,10 @@ LpcStringRef ConstPool::fetch_string(IndexType index) const {
     return string_refs_[str_idx];
 }
 
+LpcStringRef ConstTable::intern_string(std::string_view value) const {
+    return store_.fabric_.make_shared_string(value);
+}
+
 ConstPool::IndexType ConstTable::find(const ValueType& value) const {
     if (auto* sv = std::get_if<std::string_view>(&value)) {
         std::string key(*sv);
