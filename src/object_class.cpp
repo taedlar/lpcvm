@@ -145,16 +145,6 @@ std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) con
     return std::nullopt;
 }
 
-void ObjectClass::initialize_status_defaults(ObjectState& state, std::size_t base) const {
-    for (const auto& [name, status] : statuses_)
-        state.set_status(base + status.index, false);
-    for (const auto& edge : inherits_) {
-        if (!edge.parent || edge.variable_base < 0)
-            throw std::runtime_error("Inheritance has not been resolved");
-        edge.parent->initialize_status_defaults(state, base + static_cast<std::size_t>(edge.variable_base));
-    }
-}
-
 std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
     const auto epoch = layout_epoch();
     const auto cached = std::atomic_load_explicit(&state_layout_cache_, std::memory_order_acquire);

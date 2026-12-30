@@ -386,6 +386,7 @@ struct Execution {
         return *this;
     }
 
+    // Status instructions also require obj_ref_ to own this state.
     Execution& as_with(ObjectState* self, std::size_t vbp = 0, std::size_t mbp = 0);
 
     int execute(ReturnStack& control, DataStack& stack, std::size_t num_args = 0,

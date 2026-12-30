@@ -233,13 +233,18 @@ TEST_F(NativeCallTest, StatusQueriesUseRuntimeModuleAndObjectState) {
     class StatusModule : public NativeModule {
     public:
         StatusModule(std::shared_ptr<ManagedRuntime> fabric, bool ready)
-            : NativeModule(std::move(fabric)), ready_(ready) { finalize_methods(); }
+            : NativeModule(fabric), ready_name_(fabric->make_shared_string("ready")) {
+            initialize_status_storage(1);
+            set_status_at(0, ready);
+            finalize_methods();
+        }
         std::string_view name() const override { return "statuses"; }
-        bool query_status(std::string_view name) const override {
-            return name == "ready" && ready_;
+    protected:
+        std::optional<std::size_t> resolve_status(void* identity) const override {
+            return identity == &*ready_name_ ? std::optional<std::size_t>(0) : std::nullopt;
         }
     private:
-        bool ready_;
+        LpcStringRef ready_name_;
     };
     fabric->emplace_object(lpcvm::create_shared<StatusModule>(fabric, true));
     auto result = run(R"(
@@ -1022,6 +1027,66 @@ TEST(FabricApplyTest, DefaultInternsRequest) {
     const std::string request("a\0b", 3);
     EXPECT_EQ(lpcvm::apply_resource_mount(fabric, result, request, "", {}), LPCVM_APPLY_SUCCESS);
     EXPECT_EQ(result, fabric.make_shared_string(request));
+}
+
+TEST(FabricApplyTest, ObjectStatusUsesReceiverIdentityWithoutMasterPolicy) {
+    class StatusObject : public lpcvm::Object {
+    public:
+        explicit StatusObject(const std::shared_ptr<ManagedRuntime>& fabric)
+            : Object(fabric), ready(fabric->make_shared_string("ready")) {
+            initialize_status_storage(1);
+            set_status_at(0, true);
+        }
+        LpcStringRef ready;
+    protected:
+        std::optional<std::size_t> resolve_status(void* identity) const override {
+            return identity == &*ready ? std::optional<std::size_t>(0) : std::nullopt;
+        }
+    };
+    auto receiver = std::make_shared<ManagedRuntime>();
+    auto sender = std::make_shared<ManagedRuntime>();
+    auto object = lpcvm::create_shared<StatusObject>(receiver);
+    receiver->set_master(lpcvm::create_shared<lpcvm::Object>(receiver));
+    auto ready = sender->make_shared_string("ready");
+    auto missing = sender->make_shared_string("missing");
+    ASSERT_FALSE(ready == object->ready);
+
+    bool value = false;
+    EXPECT_EQ(lpcvm::apply_object_status(value, object, &*ready), LPCVM_APPLY_SUCCESS);
+    EXPECT_TRUE(value);
+    EXPECT_EQ(lpcvm::apply_object_status(value, object, &*missing), LPCVM_APPLY_SUCCESS);
+    EXPECT_FALSE(value);
+    value = true;
+    EXPECT_EQ(lpcvm::apply_object_status(value, object, nullptr), LPCVM_APPLY_SUCCESS);
+    EXPECT_FALSE(value);
+    EXPECT_EQ(lpcvm::detail::apply_object_status(value, object, 0), LPCVM_APPLY_SUCCESS);
+    EXPECT_TRUE(value);
+    EXPECT_EQ(lpcvm::detail::apply_object_status(value, object, std::nullopt), LPCVM_APPLY_SUCCESS);
+    EXPECT_FALSE(value);
+    EXPECT_THROW(lpcvm::detail::apply_object_status(value, object, 1), std::out_of_range);
+    EXPECT_THROW(lpcvm::apply_object_status(value, {}, &*ready), std::invalid_argument);
+
+    receiver.reset();
+    value = true;
+    EXPECT_THROW(lpcvm::apply_object_status(value, object, &*ready), std::runtime_error);
+    EXPECT_FALSE(value);
+}
+
+TEST(FabricApplyTest, ObjectStatusRespectsLpcVisibility) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("public status visible = 1; status hidden = 1;"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto object = lpcvm::create_shared<LpcObject>(runtime, program);
+    auto visible = runtime->make_shared_string("visible");
+    auto hidden = runtime->make_shared_string("hidden");
+    bool value = false;
+    EXPECT_EQ(lpcvm::apply_object_status(value, object, &*visible), LPCVM_APPLY_SUCCESS);
+    EXPECT_TRUE(value);
+    EXPECT_EQ(lpcvm::apply_object_status(value, object, &*hidden), LPCVM_APPLY_SUCCESS);
+    EXPECT_FALSE(value);
 }
 
 TEST_F(NativeCallTest, CatchPreservesMountHookFailureLocation) {

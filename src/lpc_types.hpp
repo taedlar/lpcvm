@@ -304,7 +304,6 @@ public:
     std::string_view name() const override { return name_ ? name_->view() : std::string_view{}; }
     // member_identity must point to an LpcString, or be null.
     MemberType query_member(void* member_identity) const override;
-    bool query_status(std::string_view name) const override;
     // func_identity must point to an LpcString. Returns the number of results,
     // or -1 without changing either stack if the request cannot be dispatched.
     // Exceptions raised during bytecode execution propagate to the caller.
@@ -321,6 +320,7 @@ private:
 
     LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program,
               std::string_view name = {});
+    std::optional<std::size_t> resolve_status(void* member_identity) const override;
     void initialize_statuses();
 
     LpcStringRef name_;
