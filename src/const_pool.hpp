@@ -124,6 +124,9 @@ public:
      */
     ConstPool::IndexType find_or_add(const ValueType& value);
 
+    /** Intern a string in the table's fabric without adding it to the pool. */
+    LpcStringRef intern_string(std::string_view value) const;
+
     std::size_t size() const {
         return numeric_to_index_.size() + string_to_index_.size();
     }

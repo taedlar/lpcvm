@@ -29,6 +29,11 @@
     #include "const_pool.hpp"
     #include "lpc_compiler.hpp"
 
+    struct DeclarationModifiers {
+        SymbolSignature signature{};
+        bool private_specified = false;
+    };
+
     // typedef yyscan_t for the reentrant lexer handle
     #ifndef YY_TYPEDEF_YY_SCANNER_T
     #define YY_TYPEDEF_YY_SCANNER_T
@@ -138,7 +143,7 @@
 %token <std::string> L_IDENTIFIER
 %token <std::string> L_STRING_LITERAL
 
-%token <SymbolSignature> L_TYPE_MODIFIER
+%token <DeclarationModifiers> L_TYPE_MODIFIER
 
 // Operator precedence and associativity
 // In an argument list, bare name = value is a keyword argument.
@@ -174,8 +179,8 @@
 %type <ASTNode> catch_clause function_call arg_list arguments argument kwarg
 %type <ASTNode> opt_init_list
 
-%type <SymbolSignature> storage_or_type typed_storage
-%type <SymbolSignature> type_modifier_list opt_star
+%type <DeclarationModifiers> storage_or_type typed_storage type_modifier_list
+%type <SymbolSignature> opt_star
 %type <AST::ComprehensionTargets> comprehension_targets
 
 %type <std::shared_ptr<SymbolTable::Entry>> function_head new_param defined_id comprehension_target
@@ -279,27 +284,36 @@ def
 storage_or_type
     : type_modifier_list
         {
-            ($$ = $1).b.data_type = LpcDataType::T_INT;
-            yyget_extra(yyscanner)->variable_signature = $$;
+            $$ = $1;
+            $$.signature.b.data_type = LpcDataType::T_INT;
+            if ($$.signature.b.is_public && $$.private_specified)
+                throw parse_error("Contradictory declaration visibility modifiers", yyscanner);
+            yyget_extra(yyscanner)->variable_signature = $$.signature;
         }
     | typed_storage
         {
             $$ = $1;
-            yyget_extra(yyscanner)->variable_signature = $$;
+            if ($$.signature.b.is_public && $$.private_specified)
+                throw parse_error("Contradictory declaration visibility modifiers", yyscanner);
+            yyget_extra(yyscanner)->variable_signature = $$.signature;
         }
     ;
 
 typed_storage
     : L_TYPE
-        { $$ = SymbolSignature{}; $$.b.data_type = $1; }
+        { $$ = DeclarationModifiers{}; $$.signature.b.data_type = $1; }
     | type_modifier_list L_TYPE
-        { ($$ = $1).b.data_type = $2; }
+        { ($$ = $1).signature.b.data_type = $2; }
     ;
 
 type_modifier_list
     : L_TYPE_MODIFIER
     | type_modifier_list L_TYPE_MODIFIER
-        { ($$ = $1).value |= $2.value; }
+        {
+            $$ = $1;
+            $$.signature.value |= $2.signature.value;
+            $$.private_specified = $$.private_specified || $2.private_specified;
+        }
     ;
 
 function_head
@@ -308,19 +322,20 @@ function_head
             SymbolSignature sig{0};
             sig.b.data_type = LpcDataType::T_INT; // implicit function return type
             sig.b.is_function = 1; // mark as function
+            sig.b.is_public = 1;
             $$ = std::make_shared<SymbolTable::Entry>($2, sig);
             if (!$1.b.is_array)
                 @$.begin = @2.begin;
         }
     | storage_or_type opt_star L_IDENTIFIER
         {
-            if ($1.b.is_public && $1.b.is_private)
-                throw parse_error("Contradictory method visibility modifiers", yyscanner);
-            if ($1.b.data_type == T_STATUS)
+            auto signature = $1.signature;
+            if (signature.b.data_type == T_STATUS)
                 throw parse_error("status can only declare object state", yyscanner);
-            $1.value |= $2.value;
-            $1.b.is_function = 1; // mark as function
-            $$ = std::make_shared<SymbolTable::Entry>($3, $1);
+            signature.value |= $2.value;
+            signature.b.is_function = 1; // mark as function
+            signature.b.is_public = !$1.private_specified;
+            $$ = std::make_shared<SymbolTable::Entry>($3, signature);
         }
     ;
 
@@ -361,8 +376,7 @@ new_var
             signature.value |= $1.value;
             if (signature.b.data_type == T_STATUS &&
                 (lpcc->current_scope->get_enclosing_scope() || signature.b.is_array ||
-                 signature.b.is_const || signature.b.is_static || signature.b.is_nomask ||
-                 (signature.b.is_public && signature.b.is_private)))
+                 signature.b.is_const || signature.b.is_static || signature.b.is_nomask))
                 throw parse_error("status requires a non-const, non-static scalar object member", yyscanner);
             auto entry = std::make_shared<SymbolTable::Entry>($2, signature);
             if (lpcc->current_scope->get_enclosing_scope()) { // LOCAL or BLOCK scope
@@ -406,8 +420,7 @@ new_var
             signature.value |= $1.value;
             if (signature.b.data_type == T_STATUS &&
                 (lpcc->current_scope->get_enclosing_scope() || signature.b.is_array ||
-                 signature.b.is_const || signature.b.is_static || signature.b.is_nomask ||
-                 (signature.b.is_public && signature.b.is_private)))
+                 signature.b.is_const || signature.b.is_static || signature.b.is_nomask))
                 throw parse_error("status requires a non-const, non-static scalar object member", yyscanner);
             auto entry = std::make_shared<SymbolTable::Entry>($2, signature);
             if (lpcc->current_scope->get_enclosing_scope()) { // LOCAL or BLOCK scope
@@ -541,11 +554,16 @@ inheritance
     | type_modifier_list inheritance_decl
         {
             auto inheritance = std::move(std::get<AST::Inheritance>($2.node));
-            if ($1.b.is_public && $1.b.is_private)
+            if ($1.signature.b.is_public && $1.private_specified)
                 throw parse_error("Contradictory inheritance visibility modifiers", yyscanner);
-            inheritance.signature.value |= $1.value;
-            if (auto* resource = std::get_if<AST::ResourceDecl>(&inheritance.res_decl->node))
-                resource->entry->signature.value |= $1.value;
+            inheritance.signature.value |= $1.signature.value;
+            if ($1.private_specified)
+                inheritance.signature.b.is_public = 0;
+            if (auto* resource = std::get_if<AST::ResourceDecl>(&inheritance.res_decl->node)) {
+                resource->entry->signature.value |= $1.signature.value;
+                if ($1.private_specified)
+                    resource->entry->signature.b.is_public = 0;
+            }
             ASSIGN_AST($$, @$, std::move(inheritance));
         }
     ;
@@ -557,11 +575,14 @@ inheritance_decl
             const auto slot = lpcc->next_inheriting++;
             if (auto* resource = std::get_if<AST::ResourceDecl>(&$2.node)) {
                 resource->entry->signature.b.data_type = T_INHERITANCE;
+                resource->entry->signature.b.is_public = 1;
                 resource->entry->resource_kind = SymbolTable::Entry::ResourceKind::INHERITANCE;
                 resource->entry->value = slot;
             }
+            SymbolSignature signature{};
+            signature.b.is_public = 1;
             ASSIGN_AST($$, @$, AST::Inheritance{
-                std::make_unique<ASTNode>(std::move($2)), {}, slot });
+                std::make_unique<ASTNode>(std::move($2)), signature, slot });
         }
     ;
 
@@ -955,11 +976,13 @@ foreach_target
     | typed_storage opt_star L_IDENTIFIER
         {
             auto lpcc = yyget_extra(yyscanner);
-            if ($1.b.data_type == T_STATUS)
+            if ($1.signature.b.is_public && $1.private_specified)
+                throw parse_error("Contradictory declaration visibility modifiers", yyscanner);
+            if ($1.signature.b.data_type == T_STATUS)
                 throw parse_error("status can only declare object state", yyscanner);
             if (lpcc->current_scope->lookup($3))
                 throw parse_error("Variable already defined: " + $3, yyscanner);
-            auto signature = $1;
+            auto signature = $1.signature;
             signature.value |= $2.value;
             signature.b.is_local = 1;
             auto entry = std::make_shared<SymbolTable::Entry>($3, signature);

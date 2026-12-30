@@ -420,14 +420,14 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
         // A private local declaration cannot hide any inherited public interface,
         // even if another parent would win the ordinary precedence search.
         for (const auto& [name, entry] : globals_->symbols()) {
-            if (entry->signature.b.data_type == T_STATUS && entry->signature.b.is_private) {
+            if (entry->signature.b.data_type == T_STATUS && !entry->signature.b.is_public) {
                 for (std::size_t slot = 0; slot < prog->num_inherits(); ++slot) {
                     const auto& edge = prog->get_inherit(slot);
-                    if (!edge.signature.b.is_private && edge.parent->lookup_status(name))
+                    if (edge.signature.b.is_public && edge.parent->lookup_status(name))
                         throw std::runtime_error("Private status hides inherited public status: " + name);
                 }
             }
-            if (!entry->signature.b.is_function || !entry->signature.b.is_private)
+            if (!entry->signature.b.is_function || entry->signature.b.is_public)
                 continue;
             for (std::size_t slot = 0; slot < prog->num_inherits(); ++slot) {
                 VirtualTable::Binding binding;

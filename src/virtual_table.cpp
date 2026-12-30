@@ -12,7 +12,7 @@ bool VirtualTable::lookup (const std::string_view name, Binding& out_binding, bo
         [](const auto& lhs, const auto& rhs) { return lhs.first < rhs; }
     );
     if (it != bindings_.end() && it->first == name) {
-        if (!include_private && static_bindings_.at(it->second).signature.b.is_private)
+        if (!include_private && !static_bindings_.at(it->second).signature.b.is_public)
             return false;
         out_binding = static_bindings_.at(it->second);
         return true;

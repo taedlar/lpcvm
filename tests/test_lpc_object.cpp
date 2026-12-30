@@ -10,6 +10,7 @@
 #include "lpc_compiler.hpp"
 #include "object_class.hpp"
 #include "object_state.hpp"
+#include "symbol_table.hpp"
 #include "vm_executor.hpp"
 #include "vm_exception.hpp"
 #include "vm_sandbox.hpp"
@@ -227,7 +228,6 @@ TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     EXPECT_EQ(object->query_member(nullptr), lpcvm::Object::NotSupported);
 
     SymbolSignature private_inheritance{};
-    private_inheritance.b.is_private = true;
     auto private_child = std::make_shared<ObjectClass>();
     private_child->inherit_from(parent, private_inheritance);
     lpcvm::ObjectRef private_object = lpcvm::create_shared<LpcObject>(runtime, private_child);
@@ -238,14 +238,93 @@ TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     EXPECT_EQ(empty->query_member(&*inherited), lpcvm::Object::NotSupported);
 }
 
+TEST(LpcObjectTest, ClassNamesShareFabricStringsAndOutliveTheFabric) {
+    std::shared_ptr<ObjectClass> first;
+    std::shared_ptr<ObjectClass> second;
+    {
+        auto runtime = std::make_shared<ManagedRuntime>();
+        LpcCompiler compiler;
+        compiler.use_fabric(runtime);
+        ASSERT_TRUE(compiler.parse("int value; public status ready; private status secret;"));
+        first = compiler.generate_code();
+        ASSERT_NE(first, nullptr);
+        LpcCompiler other;
+        other.use_fabric(runtime);
+        ASSERT_TRUE(other.parse("int value; public status ready;"));
+        second = other.generate_code();
+        ASSERT_NE(second, nullptr);
+
+        ASSERT_EQ(first->variable_names().size(), 3u);
+        ASSERT_EQ(second->variable_names().size(), 2u);
+        EXPECT_EQ(first->variable_names()[0], runtime->make_shared_string("value"));
+        EXPECT_EQ(first->variable_names()[1], runtime->make_shared_string("ready"));
+        EXPECT_EQ(first->variable_names()[0], second->variable_names()[0]);
+        EXPECT_EQ(first->variable_names()[1], second->variable_names()[1]);
+        runtime->sweep_shared_strings();
+    }
+
+    EXPECT_EQ(first->variable_names()[0]->view(), "value");
+    EXPECT_EQ(first->variable_names()[1]->view(), "ready");
+    const std::string query = "ready suffix";
+    EXPECT_EQ(first->lookup_status(std::string_view(query).substr(0, 5)), 1u);
+    EXPECT_FALSE(first->lookup_status(query));
+    EXPECT_FALSE(first->lookup_status("secret"));
+    EXPECT_EQ(second->lookup_status("ready"), 1u);
+}
+
+TEST(LpcObjectTest, ClassNamesPreserveUnnamedSlotsAndRequireInterning) {
+    ManagedRuntime runtime;
+    ConstTable constants(runtime);
+    SymbolTable globals;
+    SymbolSignature signature{};
+    signature.b.data_type = T_STATUS;
+    signature.b.is_public = 1;
+    auto entry = std::make_shared<SymbolTable::Entry>("ready", signature);
+    entry->value = uint32_t{1};
+    globals.emplace("ready", entry);
+
+    EXPECT_THROW(ObjectClass(2, nullptr, &globals), std::invalid_argument);
+    ObjectClass program(2, &constants, &globals);
+    ASSERT_EQ(program.variable_names().size(), 2u);
+    EXPECT_FALSE(program.variable_names()[0]);
+    ASSERT_TRUE(program.variable_names()[1]);
+    EXPECT_EQ(program.variable_names()[1]->view(), "ready");
+    EXPECT_EQ(program.lookup_status("ready"), 1u);
+    EXPECT_EQ(program.const_pool()->string_count(), 0u);
+}
+
+TEST(LpcObjectTest, StatusesArePrivateUnlessExplicitlyPublic) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        status implicit = 1;
+        private status hidden = 1;
+        public status exposed = 1;
+        int read_private() { return implicit; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto object = lpcvm::create_shared<LpcObject>(runtime, program);
+    EXPECT_FALSE(object->query_status("implicit"));
+    EXPECT_FALSE(object->query_status("hidden"));
+    EXPECT_TRUE(object->query_status("exposed"));
+    EXPECT_TRUE(object->state()->status(1));
+    auto method = runtime->make_shared_string("read_private");
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(object->call_method(&*method, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
+}
+
 TEST(LpcObjectTest, StatusInitializersAndAssignmentsArePerInstanceBooleans) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
     compiler.use_fabric(runtime);
     ASSERT_TRUE(compiler.parse(R"(
-        status active = initial();
-        status from_self = self->active;
-        status unset;
+        public status active = initial();
+        public status from_self = self->active;
+        public status unset;
         private status secret = 1;
         int evaluations;
         int initial() { return 42; }
@@ -309,7 +388,7 @@ TEST(LpcObjectTest, StatusStoragePacksBitsAcrossWordBoundaries) {
     auto runtime = std::make_shared<ManagedRuntime>();
     std::string source;
     for (int i = 0; i < 130; ++i) {
-        source += "status s" + std::to_string(i) + (i == 0 ? " = 1;\n" : ";\n");
+        source += "public status s" + std::to_string(i) + (i == 0 ? " = 1;\n" : ";\n");
         if (i == 31 || i == 95)
             source += "int value" + std::to_string(i) + ";\n";
     }
@@ -370,8 +449,8 @@ TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
         int ready(object target) { return target->ready; }
         int other(object target) { return target->other; }
     )");
-    auto first_program = compile(runtime, "status ready = 1; status other; int set(int n) { return ready = n; }");
-    auto second_program = compile(foreign, "int value; status other = 1; status ready;");
+    auto first_program = compile(runtime, "public status ready = 1; public status other; int set(int n) { return ready = n; }");
+    auto second_program = compile(foreign, "int value; public status other = 1; public status ready;");
     auto hidden_program = compile(runtime, "private status ready = 1;");
     ASSERT_TRUE(reader_program && first_program && second_program && hidden_program);
     auto reader = lpcvm::create_shared<LpcObject>(runtime, reader_program);
@@ -424,7 +503,7 @@ TEST(LpcObjectTest, StatusQueryCacheInvalidatesWhenAnAncestorChanges) {
     auto reader_program = reader_compiler.generate_code();
     LpcCompiler parent_compiler;
     parent_compiler.use_fabric(runtime);
-    ASSERT_TRUE(parent_compiler.parse("status ready = 1;"));
+    ASSERT_TRUE(parent_compiler.parse("public status ready = 1;"));
     auto added_parent = parent_compiler.generate_code();
     ASSERT_TRUE(reader_program && added_parent);
     auto ancestor = std::make_shared<ObjectClass>();
@@ -448,7 +527,7 @@ TEST(LpcObjectTest, StatusQueryCacheInvalidatesWhenAnAncestorChanges) {
 
     LpcCompiler override_compiler;
     override_compiler.use_fabric(runtime);
-    ASSERT_TRUE(override_compiler.parse("status ready;"));
+    ASSERT_TRUE(override_compiler.parse("public status ready;"));
     auto overriding_parent = override_compiler.generate_code();
     ASSERT_NE(overriding_parent, nullptr);
     auto copied_child = std::make_shared<ObjectClass>(*child);
@@ -483,7 +562,7 @@ TEST(LpcObjectTest, StatusQueryCachePublishesConsistentConcurrentEntries) {
 
 TEST(LpcObjectTest, StatusQuerySitesSupportExtendedBytecodeOperands) {
     auto runtime = std::make_shared<ManagedRuntime>();
-    std::string source = "status ready = 1;\n";
+    std::string source = "public status ready = 1;\n";
     for (int i = 0; i < 260; ++i)
         source += "int q" + std::to_string(i) + "(object target) { return target->ready; }\n";
     LpcCompiler compiler;
@@ -517,7 +596,7 @@ TEST(LpcObjectTest, InheritedStatusesUseEachInstancesInheritedState) {
     LpcCompiler parent_compiler;
     parent_compiler.use_fabric(runtime);
     ASSERT_TRUE(parent_compiler.parse(R"(
-        status inherited = 7;
+        public status inherited = 7;
         private status hidden = 1;
         int clear() { return inherited = 0; }
     )"));
@@ -528,7 +607,7 @@ TEST(LpcObjectTest, InheritedStatusesUseEachInstancesInheritedState) {
     child_compiler.use_fabric(runtime);
     ASSERT_TRUE(child_compiler.parse(R"(
         inherit "parent";
-        status child = self->inherited;
+        public status child = self->inherited;
     )"));
     auto child = child_compiler.generate_code();
     ASSERT_NE(child, nullptr);
@@ -555,13 +634,17 @@ TEST(LpcObjectTest, InheritedStatusesUseEachInstancesInheritedState) {
     shadow_compiler.use_fabric(runtime);
     ASSERT_TRUE(shadow_compiler.parse("inherit \"parent\"; private status inherited;"));
     EXPECT_EQ(shadow_compiler.generate_code(), nullptr);
+    LpcCompiler implicit_shadow_compiler;
+    implicit_shadow_compiler.use_fabric(runtime);
+    ASSERT_TRUE(implicit_shadow_compiler.parse("inherit \"parent\"; status inherited;"));
+    EXPECT_EQ(implicit_shadow_compiler.generate_code(), nullptr);
 }
 
 TEST(LpcObjectTest, StatusInitializersRunForNamedClones) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
     compiler.use_fabric(runtime);
-    ASSERT_TRUE(compiler.parse("status enabled = 1; int disable() { return enabled = 0; }"));
+    ASSERT_TRUE(compiler.parse("public status enabled = 1; int disable() { return enabled = 0; }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     const auto blueprint = LpcObject::create(runtime, "blueprint", program);
@@ -583,7 +666,7 @@ TEST(LpcObjectTest, RepeatedInheritedStatusesUseTheSelectedStatePath) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler parent_compiler;
     parent_compiler.use_fabric(runtime);
-    ASSERT_TRUE(parent_compiler.parse("status enabled = 1; int clear() { return enabled = 0; }"));
+    ASSERT_TRUE(parent_compiler.parse("public status enabled = 1; int clear() { return enabled = 0; }"));
     auto parent = parent_compiler.generate_code();
     ASSERT_NE(parent, nullptr);
     LpcObject::create(runtime, "parent", parent);

@@ -84,6 +84,38 @@ TEST(LpcParserTest, StatusDeclarationsAreObjectMembersOnly) {
     }
 }
 
+TEST(LpcParserTest, VisibilityDefaultsAndExplicitModifiers) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(R"(
+        int implicit_var; private int private_var; public int public_var;
+        status implicit_status; private status private_status; public status public_status;
+        int implicit_method() { return 0; }
+        private int private_method() { return 0; }
+        public int public_method() { return 0; }
+    )"));
+    const auto* globals = compiler.get_globals();
+    for (const auto* name : {"implicit_var", "private_var", "implicit_status",
+                             "private_status", "private_method"}) {
+        SCOPED_TRACE(name);
+        auto entry = globals->lookup(name);
+        ASSERT_NE(entry, nullptr);
+        EXPECT_FALSE(entry->signature.b.is_public);
+    }
+    for (const auto* name : {"public_var", "public_status", "implicit_method", "public_method"}) {
+        SCOPED_TRACE(name);
+        auto entry = globals->lookup(name);
+        ASSERT_NE(entry, nullptr);
+        EXPECT_TRUE(entry->signature.b.is_public);
+    }
+
+    for (const auto* source : {"public private int value;", "private public status ready;",
+                               "int f() { foreach (public private int x in ({})) {} }"}) {
+        SCOPED_TRACE(source);
+        LpcCompiler invalid;
+        EXPECT_FALSE(invalid.parse(source));
+    }
+}
+
 TEST(LpcParserTest, StatusQueriesCannotBeAssigned) {
     for (const auto* source : {
             "int f(object target) { return target->ready = 1; }",
@@ -562,7 +594,7 @@ TEST(LpcParserTest, InheritanceUsesResourceDeclarationsOnlyForExplicitAliases) {
                 ASSERT_TRUE(entry->value.has_value());
                 EXPECT_EQ(std::get<uint32_t>(*entry->value), 0u);
                 EXPECT_EQ(entry->signature.b.data_type, T_INHERITANCE);
-                EXPECT_EQ(entry->signature.b.is_public, modified);
+                EXPECT_TRUE(entry->signature.b.is_public);
                 EXPECT_EQ(entry->signature.b.is_nomask, modified);
                 path = resource.path.get();
             } else {
@@ -571,7 +603,7 @@ TEST(LpcParserTest, InheritanceUsesResourceDeclarationsOnlyForExplicitAliases) {
             ASSERT_NE(path, nullptr);
             EXPECT_EQ(std::get<AST::StringLiteral>(path->node).idx,
                       compiler.get_consts()->find("/std/parent"));
-            EXPECT_EQ(inheritance.signature.b.is_public, modified);
+            EXPECT_TRUE(inheritance.signature.b.is_public);
             EXPECT_EQ(inheritance.signature.b.is_nomask, modified);
             auto program = compiler.generate_code();
             ASSERT_NE(program, nullptr);
