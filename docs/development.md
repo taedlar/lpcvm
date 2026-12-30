@@ -53,6 +53,15 @@ build command and `-C Debug` to the CTest commands.
 
 Benchmarks need `BUILD_TESTING=ON`. Use an optimized `Release` configuration for comparisons.
 
+### Status storage
+
+`run_bench --benchmark_filter='status_(construct|write|read)'` measures object
+construction at 0, 1, 64, 120, 121, 130, and 256 statuses, status writes, and
+local and external VM status reads compared with method calls. On Linux with
+allocator hooks, build and run `profile_status` to report object/state sizes,
+retained bytes, and allocation counts for the same construction cases. Compare
+timing and allocation profiles separately.
+
 ### Evaluating a compiler change
 
 1. Identify the expected benefit and likely costs. Select the affected cases

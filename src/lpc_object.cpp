@@ -17,7 +17,9 @@ LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass
         name_ = sb->make_shared_string(name);
     }
     if (program_) {
-        state_ = std::make_unique<ObjectState>(program_->state_layout());
+        const auto layout = program_->state_layout();
+        state_ = std::make_unique<ObjectState>(layout);
+        initialize_status_storage(layout->num_statuses);
     }
 }
 
@@ -26,7 +28,6 @@ LpcObject::~LpcObject() = default;
 void LpcObject::initialize_statuses() {
     if (!program_)
         return;
-    program_->initialize_status_defaults(*state_);
     auto self = LpcObjectRef::retain(this);
     const auto initialize = [&](const auto& visit, const ObjectClass& program, std::size_t base) -> void {
         for (std::size_t i = 0; i < program.num_inherits(); ++i) {
@@ -51,13 +52,13 @@ void LpcObject::initialize_statuses() {
     initialize(initialize, *program_, 0);
 }
 
-bool LpcObject::query_status(std::string_view name) const {
+std::optional<std::size_t> LpcObject::resolve_status(void* member_identity) const {
     if (!program_ || !state_)
-        return false;
-    const auto index = program_->lookup_status(name);
+        return std::nullopt;
+    const auto index = program_->lookup_status(static_cast<LpcString*>(member_identity)->view());
     if (!index)
-        return false;
-    return state_->status(*index);
+        return std::nullopt;
+    return state_->status_index(*index);
 }
 
 LpcObject::MemberType LpcObject::query_member(void* member_identity) const {

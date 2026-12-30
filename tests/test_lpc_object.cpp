@@ -6,6 +6,7 @@
 #include <optional>
 #include <thread>
 #include <type_traits>
+#include "fabric_apply.hpp"
 #include "lpc_types.hpp"
 #include "lpc_compiler.hpp"
 #include "object_class.hpp"
@@ -302,6 +303,7 @@ TEST(LpcObjectTest, StatusesArePrivateUnlessExplicitlyPublic) {
         private status hidden = 1;
         public status exposed = 1;
         int read_private() { return implicit; }
+        int read_hidden() { return hidden; }
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
@@ -309,12 +311,114 @@ TEST(LpcObjectTest, StatusesArePrivateUnlessExplicitlyPublic) {
     EXPECT_FALSE(object->query_status("implicit"));
     EXPECT_FALSE(object->query_status("hidden"));
     EXPECT_TRUE(object->query_status("exposed"));
-    EXPECT_TRUE(object->state()->status(1));
     auto method = runtime->make_shared_string("read_private");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     ASSERT_EQ(object->call_method(&*method, &stack, &control, 0), 1);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
+    stack.pop();
+    method = runtime->make_shared_string("read_hidden");
+    ASSERT_EQ(object->call_method(&*method, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
+}
+
+TEST(LpcObjectTest, StatusIdentityRespectsVisibilityAndOwnsState) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("public status visible; status hidden = 1;"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto first = lpcvm::create_shared<LpcObject>(runtime, program);
+    auto second = lpcvm::create_shared<LpcObject>(runtime, program);
+    auto visible = runtime->make_shared_string("visible");
+    auto hidden = runtime->make_shared_string("hidden");
+    auto missing = runtime->make_shared_string("missing");
+    EXPECT_FALSE(first->query_status(&*visible));
+    EXPECT_TRUE(first->set_status(&*visible, true));
+    EXPECT_TRUE(first->query_status(&*visible));
+    EXPECT_FALSE(second->query_status(&*visible));
+    EXPECT_FALSE(first->query_status(&*hidden));
+    EXPECT_FALSE(first->set_status(&*hidden, false));
+    EXPECT_FALSE(first->set_status(&*missing, true));
+    EXPECT_FALSE(first->query_status(nullptr));
+    EXPECT_FALSE(first->set_status(nullptr, true));
+}
+
+TEST(ObjectStatusTest, NativeIdentitiesUseSharedPackedStorage) {
+    class NativeStatuses : public lpcvm::Object {
+    public:
+        explicit NativeStatuses(const std::shared_ptr<ManagedRuntime>& runtime) : Object(runtime) {
+            for (int i = 0; i < 130; ++i)
+                names.push_back(runtime->make_shared_string("status" + std::to_string(i)));
+            initialize_status_storage(names.size());
+        }
+        void reset_storage(std::size_t count) { initialize_status_storage(count); }
+        std::vector<LpcStringRef> names;
+    protected:
+        std::optional<std::size_t> resolve_status(void* identity) const override {
+            for (std::size_t i = 0; i < names.size(); ++i)
+                if (identity == &*names[i])
+                    return i;
+            return std::nullopt;
+        }
+    };
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto first = lpcvm::create_shared<NativeStatuses>(runtime);
+    auto second = lpcvm::create_shared<NativeStatuses>(runtime);
+    for (auto index : {0, 7, 8, 63, 64, 119, 120, 129}) {
+        SCOPED_TRACE(index);
+        auto* identity = &*first->names[index];
+        EXPECT_FALSE(first->query_status(identity));
+        ASSERT_TRUE(first->set_status(identity, true));
+        EXPECT_TRUE(first->query_status(identity));
+        EXPECT_FALSE(second->query_status(identity));
+        ASSERT_TRUE(first->set_status(identity, false));
+        EXPECT_FALSE(first->query_status(identity));
+    }
+    for (auto index : {7, 8, 119, 120})
+        ASSERT_TRUE(first->set_status(&*first->names[index], true));
+    ASSERT_TRUE(first->set_status(&*first->names[8], false));
+    EXPECT_TRUE(first->query_status(&*first->names[7]));
+    EXPECT_FALSE(first->query_status(&*first->names[8]));
+    EXPECT_TRUE(first->query_status(&*first->names[119]));
+    EXPECT_TRUE(first->query_status(&*first->names[120]));
+    auto missing = runtime->make_shared_string("missing");
+    EXPECT_FALSE(first->set_status(&*missing, true));
+    EXPECT_FALSE(first->query_status(&*missing));
+    first->reset_storage(0);
+    EXPECT_THROW(first->query_status(&*first->names[0]), std::out_of_range);
+    first->reset_storage(130);
+    EXPECT_FALSE(first->query_status(&*first->names[7]));
+    EXPECT_FALSE(first->query_status(&*first->names[120]));
+    ASSERT_TRUE(first->set_status(&*first->names[0], true));
+    first->reset_storage(1);
+    EXPECT_FALSE(first->query_status(&*first->names[0]));
+    EXPECT_THROW(first->set_status(&*first->names[1], true), std::out_of_range);
+    first->reset_storage(121);
+    ASSERT_TRUE(first->set_status(&*first->names[120], true));
+    EXPECT_TRUE(first->query_status(&*first->names[120]));
+}
+
+TEST(LpcObjectTest, StatusBytecodeRequiresItsOwningObject) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("status flag = 1; int read() { return flag; } int write() { return flag = 0; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    ObjectState standalone(program->state_layout());
+    auto object = lpcvm::create_shared<LpcObject>(runtime, program);
+    for (const auto* name : {"read", "write"}) {
+        SCOPED_TRACE(name);
+        lpcvm::Execution entry(runtime);
+        ASSERT_TRUE(program->lookup_method(name, &entry));
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        EXPECT_THROW(entry.as_with(&standalone).execute(control, stack), std::runtime_error);
+        entry.obj_ref_ = object;
+        EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
+    }
 }
 
 TEST(LpcObjectTest, StatusInitializersAndAssignmentsArePerInstanceBooleans) {
@@ -430,11 +534,16 @@ TEST(LpcObjectTest, StatusStoragePacksBitsAcrossWordBoundaries) {
 TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
     class NativeStatus : public lpcvm::Object {
     public:
-        explicit NativeStatus(std::shared_ptr<ManagedRuntime> runtime) : Object(std::move(runtime)) {}
-        bool query_status(std::string_view name) const override {
-            return name == "ready" && ready;
+        explicit NativeStatus(std::shared_ptr<ManagedRuntime> runtime)
+            : Object(runtime), ready_name(runtime->make_shared_string("ready")) {
+            initialize_status_storage(1);
+            set_status_at(0, true);
         }
-        bool ready = true;
+        LpcStringRef ready_name;
+    protected:
+        std::optional<std::size_t> resolve_status(void* identity) const override {
+            return identity == &*ready_name ? std::optional<std::size_t>(0) : std::nullopt;
+        }
     };
 
     auto runtime = std::make_shared<ManagedRuntime>();
@@ -457,7 +566,7 @@ TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
     auto first = lpcvm::create_shared<LpcObject>(runtime, first_program);
     auto second = lpcvm::create_shared<LpcObject>(foreign, second_program);
     auto hidden = lpcvm::create_shared<LpcObject>(runtime, hidden_program);
-    auto native = lpcvm::create_shared<NativeStatus>(runtime);
+    auto native = lpcvm::create_shared<NativeStatus>(foreign);
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     auto query = [&](const lpcvm::ObjectRef& target, const char* method) {
@@ -485,7 +594,7 @@ TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
     EXPECT_EQ(query(hidden, "ready"), 0);
     EXPECT_EQ(query(hidden, "ready"), 0);
     EXPECT_EQ(query(native, "ready"), 1);
-    native->ready = false;
+    ASSERT_TRUE(native->set_status(&*native->ready_name, false));
     EXPECT_EQ(query(native, "ready"), 0);
     EXPECT_EQ(query(first, "ready"), 1);
     std::weak_ptr<ObjectClass> first_lifetime = first_program;
@@ -493,6 +602,96 @@ TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
     first_program.reset();
     EXPECT_TRUE(first_lifetime.expired());
     EXPECT_EQ(query(second, "ready"), 0);
+}
+
+TEST(LpcObjectTest, FabricStatusProviderPrecedesCachedAndNativeFallbacks) {
+    class StatusFabric : public ManagedRuntime {
+    public:
+        std::optional<bool> query_object_status(const lpcvm::ObjectRef& object, const LpcString& name) override {
+            if (&*object != target || (name.view() != "ready" && name.view() != "dynamic"))
+                return std::nullopt;
+            const auto interned = find_shared_string(name.view());
+            EXPECT_TRUE(interned.has_value());
+            if (interned)
+                EXPECT_EQ(&**interned, &name);
+            ++calls;
+            if (fail)
+                throw std::runtime_error("status provider failure");
+            return provided;
+        }
+        lpcvm::Object* target = nullptr;
+        std::optional<bool> provided;
+        int calls = 0;
+        bool fail = false;
+    };
+    class NativeStatus : public lpcvm::Object {
+    public:
+        explicit NativeStatus(const std::shared_ptr<ManagedRuntime>& fabric)
+            : Object(fabric), ready(fabric->make_shared_string("ready")) {}
+        bool query_status(void* identity) const override { return identity == &*ready; }
+        LpcStringRef ready;
+    };
+    auto runtime = std::make_shared<StatusFabric>();
+    auto caller_fabric = std::make_shared<ManagedRuntime>();
+    auto compile = [](const std::shared_ptr<ManagedRuntime>& owner, std::string_view source) {
+        LpcCompiler compiler;
+        compiler.use_fabric(owner);
+        EXPECT_TRUE(compiler.parse(std::string(source)));
+        return compiler.generate_code();
+    };
+    auto reader_program = compile(caller_fabric, R"(
+        int ready(object target) { return target->ready; }
+        int dynamic(object target) { return target->dynamic; }
+    )");
+    auto target_program = compile(runtime, "public status ready = 1; int local() { return ready; }");
+    ASSERT_TRUE(reader_program && target_program);
+    auto reader = lpcvm::create_shared<LpcObject>(caller_fabric, reader_program);
+    auto target = lpcvm::create_shared<LpcObject>(runtime, target_program);
+    auto native = lpcvm::create_shared<NativeStatus>(runtime);
+    runtime->target = &*target;
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    auto query = [&](const lpcvm::ObjectRef& object, const char* method) {
+        stack.push(lpcvm::ObjectHandle(object));
+        auto name = caller_fabric->make_shared_string(method);
+        EXPECT_EQ(reader->call_method(&*name, &stack, &control, 1), 1);
+        const auto result = std::get<int32_t>(stack.top());
+        stack.pop();
+        return result;
+    };
+
+    EXPECT_EQ(query(target, "ready"), 1);
+    EXPECT_EQ(query(target, "dynamic"), 0);
+    runtime->provided = false;
+    EXPECT_EQ(query(target, "ready"), 0);
+    runtime->provided = true;
+    EXPECT_EQ(query(target, "dynamic"), 1);
+    runtime->provided.reset();
+    EXPECT_EQ(query(target, "ready"), 1);
+    EXPECT_EQ(query(target, "dynamic"), 0);
+    EXPECT_EQ(runtime->calls, 6);
+
+    auto ready = caller_fabric->make_shared_string("ready");
+    bool value = false;
+    runtime->provided = false;
+    EXPECT_EQ(lpcvm::apply_object_status(value, target, &*ready), LPCVM_APPLY_SUCCESS);
+    EXPECT_FALSE(value);
+    EXPECT_TRUE(target->query_status("ready"));
+    auto local = runtime->make_shared_string("local");
+    ASSERT_EQ(target->call_method(&*local, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
+    stack.pop();
+
+    runtime->target = &*native;
+    EXPECT_EQ(query(native, "ready"), 0);
+    runtime->provided.reset();
+    EXPECT_EQ(query(native, "ready"), 1);
+    EXPECT_EQ(lpcvm::apply_object_status(value, native, &*ready), LPCVM_APPLY_SUCCESS);
+    EXPECT_TRUE(value);
+    runtime->fail = true;
+    EXPECT_THROW(lpcvm::apply_object_status(value, native, &*ready), std::runtime_error);
+    stack.push(lpcvm::ObjectHandle(native));
+    EXPECT_THROW(reader->call_method(&*ready, &stack, &control, 1), std::runtime_error);
 }
 
 TEST(LpcObjectTest, StatusQueryCacheInvalidatesWhenAnAncestorChanges) {

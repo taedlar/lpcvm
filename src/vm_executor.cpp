@@ -566,9 +566,13 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             if (pc >= end_)
                 throw std::runtime_error("Missing status slot");
             oparg = (extended_arg << 8) | *pc++;
-            if (!self_)
-                throw std::runtime_error("Status access requires an object state");
-            stack.push(int32_t{self_->status(var0_ + oparg) ? 1 : 0});
+            auto* object = obj_ref_ ? dynamic_cast<LpcObject*>(&*obj_ref_) : nullptr;
+            if (!object || !self_ || object->state() != self_)
+                throw std::runtime_error("Status access requires its owning object");
+            bool value = false;
+            if (detail::apply_object_status(value, obj_ref_, self_->status_index(var0_ + oparg)) != LPCVM_APPLY_SUCCESS)
+                throw std::runtime_error("Status query denied");
+            stack.push(int32_t{value ? 1 : 0});
             VM_DISPATCH();
         }
 
@@ -576,12 +580,13 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             if (pc >= end_)
                 throw std::runtime_error("Missing status slot");
             oparg = (extended_arg << 8) | *pc++;
-            if (!self_)
-                throw std::runtime_error("Status access requires an object state");
+            auto* object = obj_ref_ ? dynamic_cast<LpcObject*>(&*obj_ref_) : nullptr;
+            if (!object || !self_ || object->state() != self_)
+                throw std::runtime_error("Status access requires its owning object");
             if (fp >= stack.size())
                 throw std::runtime_error("Status assignment requires a value");
             const int32_t value = is_truthy(stack.top()) ? 1 : 0;
-            self_->set_status(var0_ + oparg, value != 0);
+            object->set_status_at(self_->status_index(var0_ + oparg), value != 0);
             stack.assign(stack.size() - 1, value);
             VM_DISPATCH();
         }
@@ -1109,7 +1114,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                         throw std::runtime_error("Fabric failed to clone package blueprint");
                     for (auto& [index, value] : initializers) {
                         if (object->program()->is_status_variable(index))
-                            object->state()->set_status(index, std::get<int32_t>(value) != 0);
+                            object->set_status_at(object->state()->status_index(index),
+                                                  std::get<int32_t>(value) != 0);
                         else
                             (*object->state())[index] = std::move(value);
                     }
@@ -1151,24 +1157,10 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
                 if (site.module && !lpc_object && !dynamic_cast<NativeModule*>(&*object))
                     throw std::runtime_error("Resource is not a module");
-                const auto receiver_fabric = object->retain_fabric();
-                if (!receiver_fabric)
-                    throw std::runtime_error("Status query requires a live fabric");
                 bool value;
-                if (lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
-                    const auto epoch = ObjectClass::layout_epoch();
-                    const auto* receiver = lpc_object->program_ptr();
-                    std::optional<std::size_t> index;
-                    if (!site.lookup(receiver->identity(), epoch, index)) {
-                        const auto name = prog_->const_pool()->fetch_string(site.name);
-                        index = receiver->lookup_status(name->view());
-                        site.remember(receiver->identity(), epoch, index);
-                    }
-                    value = index && lpc_object->state()->status(*index);
-                } else {
-                    const auto name = prog_->const_pool()->fetch_string(site.name);
-                    value = object->query_status(name->view());
-                }
+                const auto name = prog_->const_pool()->fetch_string(site.name);
+                if (detail::apply_object_status(value, object, &*name, prog_, oparg) != LPCVM_APPLY_SUCCESS)
+                    throw std::runtime_error("Status query denied");
                 const int32_t result = value ? 1 : 0;
                 stack.pop();
                 stack.push(result);

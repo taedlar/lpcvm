@@ -8,6 +8,7 @@
 #include <new>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -19,6 +20,7 @@ class LpcObject;
 namespace lpcvm {
 
 class Object;
+struct Execution;
 void prepare_object_destruction(Object* object) noexcept;
 
 /**
@@ -450,6 +452,10 @@ class Object;
 using ObjectRef = SharedPtr<Object>;
 using ObjectHandle = Handle<Object, SharedPtr<Object>>;
 
+namespace detail {
+int apply_object_status(bool& value, const ObjectRef& object, std::optional<std::size_t> index);
+}
+
 class Object {
 public:
     using FabricType = ManagedRuntime; // a fabric of substantial resources for executing LPC objects
@@ -475,8 +481,13 @@ public:
 
     virtual MemberType query_member(void* member_identity) const { return NotSupported; }
 
-    /// Unknown statuses are false; the name is borrowed for this call.
-    virtual bool query_status(std::string_view name) const { return false; }
+    /// Identities are LpcString pointers interned in this object's fabric.
+    /// Unknown statuses read as false and cannot be set; set_status returns
+    /// whether the identity was resolved. The string-view overload interns in
+    /// this object's live fabric before querying.
+    virtual bool query_status(void* member_identity) const;
+    bool query_status(std::string_view name) const;
+    bool set_status(void* member_identity, bool value);
 
     /**
      * @brief Call a method function on the object by its identifier.
@@ -521,12 +532,43 @@ public:
     friend void prepare_object_destruction(Object* object) noexcept;
     friend struct ::ManagedRuntime;
 
+protected:
+    /// Map an identity to a bit index. Native implementations retain their
+    /// interned names and initialize storage before exposing these indices.
+    virtual std::optional<std::size_t> resolve_status(void* member_identity) const { return std::nullopt; }
+    /// Allocate zero-initialized status bits; existing values are discarded.
+    void initialize_status_storage(std::size_t count);
+    bool status_at(std::size_t index) const {
+        if (!status_storage_ || index >= status_storage_->count)
+            throw std::out_of_range("Status index out of range");
+        const auto byte = static_cast<unsigned char>(status_storage_->bits[index / 8]);
+        return (byte & (1u << (index % 8))) != 0;
+    }
+    void set_status_at(std::size_t index, bool value) {
+        if (!status_storage_ || index >= status_storage_->count)
+            throw std::out_of_range("Status index out of range");
+        auto byte = static_cast<unsigned char>(status_storage_->bits[index / 8]);
+        const auto mask = 1u << (index % 8);
+        byte = static_cast<unsigned char>(value ? byte | mask : byte & ~mask);
+        status_storage_->bits[index / 8] = static_cast<char>(byte);
+    }
+
 private:
+    std::weak_ptr<FabricType> weak_fabric_;
+
+    friend struct Execution;
     void unlink_from_environment() noexcept;
     void clear_containment() noexcept;
-
-    std::weak_ptr<FabricType> weak_fabric_;
     lpcvm::Containment* weave_; // a weave in the fabric defines where an object is contained or what it contains
+
+    friend int detail::apply_object_status(bool&, const ObjectRef&, std::optional<std::size_t>);
+    struct StatusStorage {
+        explicit StatusStorage(std::size_t count)
+            : bits(count / 8 + (count % 8 != 0), '\0'), count(count) {}
+        std::string bits;
+        std::size_t count;
+    };
+    std::unique_ptr<StatusStorage> status_storage_;
 };
 
 /** Move obj into env_obj, rejecting expired handles, different or expired

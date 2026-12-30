@@ -39,6 +39,29 @@ namespace lpcvm {
     int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view name,
         std::string_view source_file, ObjectRef requester, const PathType* load_path = nullptr);
 
+    // Read a public status by LpcString identity, re-interning in the receiver's
+    // fabric. The fabric provider takes precedence over the object's status.
+    // Unknown or null identities read false. No master hook is invoked.
+    // A null object or expired receiver fabric raises an exception.
+    int apply_object_status(bool& value, const ObjectRef& object, void* member_identity);
+
+    namespace detail {
+        // Shared external dispatch; a program and site enable the LPC lookup cache.
+        int apply_object_status(bool& value, const ObjectRef& object, void* member_identity,
+            const ObjectClass* program, std::size_t site_index);
+
+        // VM-only path for a previously resolved physical status index.
+        // A missing index reads false; invalid indices raise an exception.
+        inline int apply_object_status(bool& value, const ObjectRef& object, std::optional<std::size_t> index) {
+            value = false;
+            if (!object)
+                throw std::invalid_argument("Status query requires an object");
+            if (index)
+                value = object->status_at(*index);
+            return LPCVM_APPLY_SUCCESS;
+        }
+    }
+
     // Notify the master on isolated stacks. Reporting must preserve the host exception.
     void apply_uncaught_exception(ManagedRuntime& sb, const LpcMappingRef& error,
         ObjectRef party) noexcept;

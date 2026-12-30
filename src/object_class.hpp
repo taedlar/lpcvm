@@ -41,7 +41,6 @@ public:
     const std::vector<LpcStringRef>& variable_names() const { return variable_names_; }
     bool is_status_variable(std::size_t index) const;
     std::optional<std::size_t> lookup_status(std::string_view name) const;
-    void initialize_status_defaults(ObjectState& state, std::size_t base = 0) const;
     std::shared_ptr<const ObjectStateLayout> state_layout() const;
     std::size_t status_initializer_offset() const { return status_initializer_offset_; }
     std::size_t status_initializer_length() const { return status_initializer_length_; }

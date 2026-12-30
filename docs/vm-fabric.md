@@ -243,6 +243,9 @@ passed to the object factory.
 Each object uniquely owns its `ObjectState`; `state()` returns a borrowed pointer
 that remains valid while the object lives. State has no fabric reference.
 `as_with(&state)` binds the state without changing the execution's fabric.
+Statuses are stored on the object, not in `ObjectState`: executing status
+instructions requires `obj_ref_` to retain the LPC object that owns the bound
+state. Standalone states remain usable for ordinary variable instructions.
 
 String literals emit `F_CONST_STR`, which loads an owning string from the
 constant pool without requiring an execution fabric. Storing a temporary string

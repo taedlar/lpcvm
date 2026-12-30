@@ -49,7 +49,8 @@ the owning LPC code can assign its status directly. Object construction
 initializer lists can also initialize the new object's own status slots, even
 when private, with the same truthiness conversion. LPC object query sites cache
 the resolved status location for the most recently observed class, not its value; native
-objects continue to handle every query through `query_status`.
+objects handle fallback queries through `query_status`. The receiver's fabric
+can provide a computed status before either fallback is used.
 
 Statuses are private by default; `public` permits external queries. Inherited
 status lookup follows public inheritance and searches parents in reverse

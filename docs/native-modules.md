@@ -128,9 +128,20 @@ Method and prototype names share one namespace. Names are interned in the
 module's fabric, so public calls should go through `call_method()` or the VM
 dispatcher rather than passing arbitrary string pointers to `query_member()`.
 
-Native objects may override `query_status(std::string_view)` to expose Boolean
-statuses. The name is borrowed for the duration of the call; return false for
-an unknown status. LPC uses `Alias::name` for a mounted module and
+Native objects expose Boolean statuses by calling the protected
+`initialize_status_storage(count)` and overriding `resolve_status(void*)` to
+map member identities to bit indices. Retain the names as `LpcStringRef`s
+interned in the object's fabric and return `std::nullopt` for unknown identities.
+The protected `status_at()` and `set_status_at()` access those bits by index;
+the public `query_status(identity)` and `set_status(identity, value)` resolve
+them by identity. Direct callers must pass an `LpcString` pointer interned in
+the receiver's fabric; `apply_object_status()` interns cross-fabric query names
+there. The VM uses this apply for external status reads, consulting the fabric's
+provider first. Native objects may override the identity-based `query_status()`
+to provide computed statuses; direct calls bypass the fabric provider. The setter
+returns false for an unknown identity. The
+`query_status(std::string_view)` convenience overload interns in the receiver's
+live fabric. LPC uses `Alias::name` for a mounted module and
 `object->name` for an object. Queries do not invoke `call_method()` and do not
 report method or prototype availability. Module queries follow the same mount
 acquisition and load-policy rules as module calls. As with other object state,

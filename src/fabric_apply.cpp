@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "fabric_apply.hpp"
+#include "object_class.hpp"
+#include "object_state.hpp"
 #include "vm_executor.hpp"
 
 namespace lpcvm {
@@ -66,6 +68,42 @@ int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view na
     }
     object = sb.load_object(load_path ? *load_path : PathType(std::string(requested->view()))).lock();
     return object ? LPCVM_APPLY_SUCCESS : LPCVM_APPLY_RESOURCE_NOT_FOUND;
+}
+
+int apply_object_status(bool& value, const ObjectRef& object, void* member_identity) {
+    return detail::apply_object_status(value, object, member_identity, nullptr, 0);
+}
+
+int detail::apply_object_status(bool& value, const ObjectRef& object, void* member_identity,
+        const ObjectClass* program, std::size_t site_index) {
+    value = false;
+    if (!object)
+        throw std::invalid_argument("Status query requires an object");
+    const auto fabric = object->retain_fabric();
+    if (!fabric)
+        throw std::runtime_error("Status query requires a live fabric");
+    if (member_identity) {
+        const auto identity = fabric->make_shared_string(static_cast<LpcString*>(member_identity)->view());
+        if (const auto provided = fabric->query_object_status(object, *identity)) {
+            value = *provided;
+        } else if (auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
+                   program && lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
+            const auto& site = program->status_query(site_index);
+            const auto* receiver = lpc_object->program_ptr();
+            const auto epoch = ObjectClass::layout_epoch();
+            std::optional<std::size_t> index;
+            if (!site.lookup(receiver->identity(), epoch, index)) {
+                index = receiver->lookup_status(identity->view());
+                if (index)
+                    index = lpc_object->state()->status_index(*index);
+                site.remember(receiver->identity(), epoch, index);
+            }
+            return detail::apply_object_status(value, object, index);
+        } else {
+            value = object->query_status(&*identity);
+        }
+    }
+    return LPCVM_APPLY_SUCCESS;
 }
 
 void apply_uncaught_exception(ManagedRuntime& sb, const LpcMappingRef& error,

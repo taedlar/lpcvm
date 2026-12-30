@@ -1,14 +1,14 @@
 # Fabric Apply Functions
 
-This document defines the contract for the policy-aware apply functions declared
+This document defines the contract for the apply functions declared
 in [`fabric_apply.hpp`](../src/fabric_apply.hpp) and implemented in
-[`fabric_apply.cpp`](../src/fabric_apply.cpp). These functions mediate fabric
-policy; callers should use them instead of calling the policy hooks directly.
+[`fabric_apply.cpp`](../src/fabric_apply.cpp). Mount and load applies mediate
+fabric policy; the status apply dispatches reads without a policy hook.
 
-## Shared behavior
+## Policy hook behavior
 
-The apply functions receive a `ManagedRuntime`, consult its installed master policy,
-and invoke hooks on isolated data and return stacks. The hook method name is
+The mount and load applies receive a `ManagedRuntime`, consult its installed
+master policy, and invoke hooks on isolated data and return stacks. The hook method name is
 interned in the policy object's fabric. The policy object is retained while its
 hook runs. `source_file` is a host-supplied source identity, independent of debug
 locations or `#line` directives; it may be empty when unknown. `requester` is
@@ -18,9 +18,9 @@ exception from an LPC hook, the mapping preserves the source location recorded
 by the hook's execution. For exceptions without LPC context, the VM uses the
 calling instruction's location.
 
-The status values are `LPCVM_APPLY_SUCCESS`, `LPCVM_APPLY_DENIED`, and
-`LPCVM_APPLY_RESOURCE_NOT_FOUND`. A missing hook or unavailable policy fabric
-does not fall back to an unguarded operation.
+The result codes are `LPCVM_APPLY_SUCCESS`, `LPCVM_APPLY_DENIED`, and
+`LPCVM_APPLY_RESOURCE_NOT_FOUND`. For mount and load, a missing hook or
+unavailable policy fabric does not fall back to an unguarded operation.
 
 ## `apply_resource_mount`
 
@@ -88,6 +88,29 @@ Resource-name mapping and object loading are separate decisions:
 `resource_mount` resolves a mount name, while `object_load` controls whether a
 missing object may be loaded. Existing objects bypass only the load policy, not
 resource-name resolution performed by the caller.
+
+## `apply_object_status`
+
+```cpp
+int apply_object_status(bool& value, const ObjectRef& object, void* member_identity);
+```
+
+This dispatches a public status read without consulting a master policy hook.
+The identity is a borrowed `LpcString` pointer; it is re-interned in the
+receiver's fabric, so it may originate in another fabric. The fabric's virtual
+`query_object_status` is called first; either boolean result takes precedence
+over an object status, while `std::nullopt` falls back to the object. The default
+provider returns `std::nullopt`. The provider is consulted on every external
+read, including when an LPC fallback location is cached. A provider must not
+re-enter this apply for the same query.
+
+A null or unknown identity reads false. On success, the function writes `value`
+and returns `LPCVM_APPLY_SUCCESS`. A null object or expired receiver fabric
+throws, leaving `value` false; provider and other exceptions propagate.
+
+Local status reads use an internal resolved-index variant. It preserves lexical
+access to private and inherited slots and does not consult the fabric provider.
+Status writes do not use this apply.
 
 ## `apply_uncaught_exception`
 

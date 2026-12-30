@@ -176,6 +176,15 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
     // Clone an LPC blueprint, registering a distinct object with fresh state.
     virtual lpcvm::ObjectHandle clone_object(lpcvm::ObjectHandle blueprint);
 
+    /**
+     * Provide a public status for an object belonging to this fabric.
+     * The name is interned in this fabric. Return nullopt to use the object's
+     * status implementation; either boolean value overrides it.
+     */
+    virtual std::optional<bool> query_object_status(const lpcvm::ObjectRef&, const LpcString&) {
+        return std::nullopt;
+    }
+
     // Select a blueprint generation before compilation binds inherited calls.
     // Override for loading, policy rejection, or substitution. The default uses
     // the program of an already registered LPC object.
