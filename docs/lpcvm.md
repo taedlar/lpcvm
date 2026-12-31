@@ -25,7 +25,7 @@ See [VM Fabric](vm-fabric.md) for implementations, service contracts, and usage.
 ## Objects
 
 - Objects are defined with LPC language. Each LPC source file (`*.lpc`) defines an **object class** with method functions and variables.
-- The LPC compiler compiles source files to object class images (function bytecodes, constant pool, and virtual table of method functions).
+- The LPC compiler compiles source files to object class images (function bytecodes, constant pool, and virtual table of method and status bindings).
 - LPCVM can **load** an object by invoking the LPC compiler to compile LPC source files in-memory.
   - The compiled object class image has reference-counted lifecycle, with the first reference held by the loaded object.
   - The loaded object is registered with a unique name (e.g. `"std/player"`) in the **object table** owned by the fabric.

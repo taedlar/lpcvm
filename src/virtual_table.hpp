@@ -10,7 +10,7 @@
 
 /**
  * \brief Represents the virtual table for a runtime class, managing method
- * bindings and enabling dynamic dispatch.
+ * and status bindings and enabling dynamic dispatch.
  *
  * Public lookup filters private methods. Static lookup can include private local
  * definitions; ObjectClass applies the shared inheritance traversal to this table.
@@ -19,16 +19,27 @@ class ObjectClass;
 
 class VirtualTable {
 public:
-    VirtualTable(std::shared_ptr<ConstPool> name_pool) : name_pool_(std::move(name_pool)) {}
+    VirtualTable(std::shared_ptr<ConstPool> name_pool, std::size_t num_methods = 0,
+                 std::size_t num_statuses = 0)
+        : name_pool_(std::move(name_pool)) {
+        if (num_methods > static_bindings_.max_size() ||
+            num_statuses > static_bindings_.max_size() - num_methods)
+            throw std::length_error("Too many virtual table bindings");
+        static_bindings_.reserve(num_methods + num_statuses);
+        static_bindings_.resize(num_methods);
+    }
     ~VirtualTable() = default;
 
     /**
-     * \brief Represents a method binding in the virtual table.
+     * \brief Represents a method or status binding in the virtual table.
      */
     struct binding_s {
         SymbolSignature signature;
         int32_t inheriting;
-        int32_t bytecode_offset;
+        union {
+            int32_t bytecode_offset;
+            uint32_t status_index;
+        };
         uint32_t bytecode_length;
         uint32_t num_mounts{0}; // peak number of lexical mount descriptors per call
         const ObjectClass* program{nullptr}; // implementation, retained by the inheritance graph
@@ -52,6 +63,18 @@ public:
      */
     bool lookup (const std::string_view name, Binding& out_binding, bool include_private = false) const;
 
+    // Returns a local status regardless of visibility; the caller handles shadowing.
+    bool lookup_status(std::string_view name, Binding& out_binding) const;
+
+    template<typename Visitor>
+    void for_each_status(Visitor&& visit) const {
+        for (const auto& [name, index] : bindings_) {
+            const auto& binding = static_bindings_.at(index);
+            if (!binding.signature.b.is_function && binding.signature.b.data_type == T_STATUS)
+                visit(binding);
+        }
+    }
+
     /**
      * \brief Binds a method to a specific index in the static bindings.
      * This is used for F_CALL static binding resolution at runtime.
@@ -68,22 +91,25 @@ public:
      * \param binding The binding information for the method.
      */
     void emplace (ConstPool::IndexType name_index, std::size_t index);
+    void add_status(ConstPool::IndexType name_index, SymbolSignature signature, uint32_t index);
 
 private:
     friend class SymbolTable;
     friend class LpcCompiler;
 
+    const Binding* find(std::string_view name) const;
+
     std::shared_ptr<ConstPool> name_pool_;
 
     /**
-     * \brief The list of method bindings in the virtual table, sorted by
-     * method name. The method name must be interned in the constant pool.
+     * \brief The list of local method and status bindings, sorted by name.
+     * Each name must be interned in the constant pool.
      * The strong reference name_pool_ ensures that the string_view remains
      * valid.
      * 
-     * Used for name-based method resolution at runtime.
+     * Used for name-based member resolution at runtime.
      */
     std::vector<std::pair<std::string_view, std::size_t>> bindings_;
 
-    std::vector<Binding> static_bindings_; // used for F_CALL static binding resolution
+    std::vector<Binding> static_bindings_; // includes F_CALL slots and local status entries
 };

@@ -284,7 +284,52 @@ TEST(LpcObjectTest, StatusMetadataRequiresAndUsesConstantTable) {
     EXPECT_THROW(ObjectClass(2, nullptr, &globals), std::invalid_argument);
     ObjectClass program(2, &constants, &globals);
     EXPECT_EQ(program.lookup_status("ready"), 1u);
-    EXPECT_EQ(program.const_pool()->string_count(), 0u);
+    EXPECT_EQ(program.const_pool()->string_count(), 1u);
+    EXPECT_THROW(program.get_method(0), std::runtime_error);
+}
+
+TEST(LpcObjectTest, StatusAndMethodBindingsKeepIndependentInheritedLookups) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler parent_compiler;
+    parent_compiler.use_fabric(runtime);
+    ASSERT_TRUE(parent_compiler.parse("public status status_name = 1; int method_name() { return 4; }"));
+    auto parent = parent_compiler.generate_code();
+    ASSERT_NE(parent, nullptr);
+
+    LpcCompiler child_compiler;
+    child_compiler.use_fabric(runtime);
+    ASSERT_TRUE(child_compiler.parse(
+        "public status method_name = 1; int status_name() { return 7; } "
+        "int invoke() { return status_name(); }"));
+    auto child = child_compiler.generate_code();
+    ASSERT_NE(child, nullptr);
+    child->inherit_from(parent);
+
+    EXPECT_TRUE(child->is_status_variable(0));
+    EXPECT_FALSE(child->is_status_variable(1));
+    EXPECT_EQ(child->lookup_status("method_name"), 0u);
+    EXPECT_EQ(child->lookup_status("status_name"), 1u);
+    EXPECT_TRUE(child->lookup_method("method_name", nullptr));
+    EXPECT_TRUE(child->lookup_method("status_name", nullptr));
+    EXPECT_EQ(child->state_layout()->num_statuses, 2u);
+
+    auto object = lpcvm::create_shared<LpcObject>(runtime, child);
+    auto invoke = runtime->make_shared_string("invoke");
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(object->call_method(&*invoke, &stack, &control, 0), 1);
+    ASSERT_TRUE(std::holds_alternative<uint32_t>(stack.top()));
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 7u);
+    EXPECT_EQ(read_status(*object, *runtime, "status_name"), true);
+
+    LpcCompiler private_compiler;
+    private_compiler.use_fabric(runtime);
+    ASSERT_TRUE(private_compiler.parse("private status status_name;"));
+    auto private_child = private_compiler.generate_code();
+    ASSERT_NE(private_child, nullptr);
+    private_child->inherit_from(parent);
+    EXPECT_FALSE(private_child->lookup_status("status_name"));
+    EXPECT_EQ(private_child->state_layout()->num_statuses, 2u);
 }
 
 TEST(LpcObjectTest, StatusesArePrivateUnlessExplicitlyPublic) {
