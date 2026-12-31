@@ -94,13 +94,12 @@ int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view na
 
 int apply_object_status(bool& value, const ObjectRef& object, void* member_identity) {
     value = false;
-    const auto result = detail::query_object_status(object, member_identity, nullptr, 0);
+    const auto result = detail::query_object_status(object, member_identity);
     value = result.value_or(false);
     return LPCVM_APPLY_SUCCESS;
 }
 
-std::optional<bool> detail::query_object_status(const ObjectRef& object, void* member_identity,
-        const ObjectClass* program, std::size_t site_index) {
+std::optional<bool> detail::query_object_status(const ObjectRef& object, void* member_identity) {
     if (!object)
         throw std::invalid_argument("Status query requires an object");
     const auto fabric = object->retain_fabric();
@@ -112,21 +111,13 @@ std::optional<bool> detail::query_object_status(const ObjectRef& object, void* m
     if (const auto provided = fabric->query_object_status(object, *identity))
         return provided;
     if (auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
-        program && lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
-        const auto& site = program->status_query(site_index);
+        lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
         const auto* receiver = lpc_object->program_ptr();
-        const auto epoch = ObjectClass::layout_epoch();
-        std::optional<std::size_t> index;
-        if (!site.lookup(receiver->identity(), epoch, index)) {
-            index = receiver->lookup_status(identity->view());
-            if (index)
-                index = lpc_object->state()->status_index(*index);
-            site.remember(receiver->identity(), epoch, index);
-        }
+        const auto index = fabric->lookup_lpc_status(*receiver, identity->view());
         if (!index)
             return std::nullopt;
         bool value = false;
-        detail::apply_object_status(value, object, index);
+        detail::apply_object_status(value, object, lpc_object->state()->status_index(*index));
         return value;
     }
     return object->query_status(&*identity);

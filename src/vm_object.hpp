@@ -455,8 +455,7 @@ using ObjectHandle = Handle<Object, SharedPtr<Object>>;
 
 namespace detail {
 int apply_object_status(bool& value, const ObjectRef& object, std::optional<std::size_t> index);
-std::optional<bool> query_object_status(const ObjectRef& object, void* member_identity,
-    const ObjectClass* program, std::size_t site_index);
+std::optional<bool> query_object_status(const ObjectRef& object, void* member_identity);
 }
 
 class Object {
@@ -583,8 +582,7 @@ private:
     lpcvm::Containment* weave_; // a weave in the fabric defines where an object is contained or what it contains
 
     friend int detail::apply_object_status(bool&, const ObjectRef&, std::optional<std::size_t>);
-    friend std::optional<bool> detail::query_object_status(const ObjectRef&, void*,
-        const ObjectClass*, std::size_t);
+    friend std::optional<bool> detail::query_object_status(const ObjectRef&, void*);
     struct StatusStorage {
         explicit StatusStorage(std::size_t count)
             : bits(count / 8 + (count % 8 != 0), '\0'), count(count) {}

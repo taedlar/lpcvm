@@ -45,8 +45,10 @@ LPC callees use the bytecode fast path with their own program, state, and fabric
 Other objects receive `call_method`, with the name interned in the receiver's
 fabric. The method consumes its arguments and returns zero or one values;
 the executor checks the data and return stacks. A missing method is an error.
-Call frames retain the
-caller and restore its context, including local mounts and lexical `using`
+For LPC targets, the receiver's fabric caches public method resolution by class
+and name; inheritance changes invalidate the cached result. Native dispatch
+continues to call the object directly.
+Call frames retain the caller and restore its context, including local mounts and lexical `using`
 contexts, on return. Both call operands and the callee's arguments and locals
 are removed, leaving one expression result; a void return becomes a void value.
 Invalid targets, missing methods, and malformed operands raise execution errors.
@@ -89,6 +91,8 @@ registration again, so replacing or removing a module affects subsequent calls.
 The acquired strong reference protects a module through callbacks, including a
 callback that replaces its own registration. The method name is interned in the
 module's fabric to match the native method table's pointer identities.
+LPC modules use the same receiver-fabric method-resolution cache as `F_CALL_OTHER`;
+the module acquisition itself is not cached.
 
 The native module normalizes arguments using its method signature. Keyword
 arguments are packed into a trailing mapping, following `NativeModule`'s existing

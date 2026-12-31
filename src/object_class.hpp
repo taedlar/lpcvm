@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #pragma once
-#include <atomic>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -48,58 +46,6 @@ public:
     std::size_t bytecode_size() const { return bytecode_.size(); }
     const ConstPool* const_pool() const { return const_pool_.get(); }
 
-    struct StatusQuery {
-        ConstPool::IndexType name;
-        bool module;
-
-        StatusQuery(ConstPool::IndexType name, bool module) : name(name), module(module) {}
-        StatusQuery(const StatusQuery& other) : name(other.name), module(other.module) {}
-        StatusQuery(StatusQuery&& other) noexcept : StatusQuery(other) {}
-        StatusQuery& operator=(const StatusQuery& other) {
-            name = other.name;
-            module = other.module;
-            sequence_.store(0);
-            receiver_.store(0);
-            epoch_.store(0);
-            index_.store(missing);
-            return *this;
-        }
-        StatusQuery& operator=(StatusQuery&& other) noexcept { return *this = other; }
-
-        bool lookup(uint64_t receiver, uint64_t epoch, std::optional<std::size_t>& index) const noexcept {
-            const auto sequence = sequence_.load();
-            if (sequence & 1)
-                return false;
-            const auto cached_receiver = receiver_.load();
-            const auto cached_epoch = epoch_.load();
-            const auto cached_index = index_.load();
-            if (sequence != sequence_.load() || cached_receiver != receiver || cached_epoch != epoch)
-                return false;
-            index = cached_index == missing ? std::nullopt : std::optional<std::size_t>(cached_index);
-            return true;
-        }
-
-        void remember(uint64_t receiver, uint64_t epoch, std::optional<std::size_t> index) const noexcept {
-            auto sequence = sequence_.load();
-            if ((sequence & 1) || sequence >= std::numeric_limits<uint64_t>::max() - 1 ||
-                !sequence_.compare_exchange_strong(sequence, sequence + 1))
-                return;
-            receiver_.store(receiver);
-            epoch_.store(epoch);
-            index_.store(index.value_or(missing));
-            sequence_.store(sequence + 2);
-        }
-
-    private:
-        static constexpr std::size_t missing = std::numeric_limits<std::size_t>::max();
-        // Publish the receiver, generation and location as one coherent cache entry.
-        mutable std::atomic<uint64_t> sequence_{0};
-        mutable std::atomic<uint64_t> receiver_{0};
-        mutable std::atomic<uint64_t> epoch_{0};
-        mutable std::atomic<std::size_t> index_{missing};
-    };
-    uint32_t add_status_query(ConstPool::IndexType name, bool module);
-    const StatusQuery& status_query(std::size_t index) const { return status_queries_.at(index); }
     static uint64_t layout_epoch() noexcept;
     uint64_t identity() const noexcept { return identity_.value; }
 
@@ -119,6 +65,7 @@ public:
         VirtualTable::Binding binding;
         const ObjectClass* program = nullptr;
         int32_t variable_base = 0;
+        void bind(lpcvm::Execution& entry) const;
     };
     // Static lookup admits this class's private methods and private direct edges.
     // Parent lookup always uses only the parent's public interface.
@@ -163,7 +110,6 @@ private:
         uint64_t epoch;
     };
     mutable std::shared_ptr<const StateLayoutCache> state_layout_cache_;
-    std::vector<StatusQuery> status_queries_;
     // debug information
     std::map<std::size_t, SourceLocation> source_locations_;
 };

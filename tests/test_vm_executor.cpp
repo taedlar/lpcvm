@@ -787,6 +787,107 @@ TEST(VMExecutorTest, RemoteCallReturnsToHostBytecodeWithoutAnObject) {
     }
 }
 
+TEST(VMExecutorTest, RemoteMethodCacheInvalidatesAndDoesNotRetainPrograms) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto other_runtime = std::make_shared<ManagedRuntime>();
+    auto compile = [&](const char* source) {
+        LpcCompiler compiler;
+        compiler.use_fabric(runtime);
+        EXPECT_TRUE(compiler.parse(source));
+        return compiler.generate_code();
+    };
+    auto parent = compile("int value() { return 1; } private int hidden() { return 9; }");
+    auto replacement = compile("int value() { return 2; } int missing() { return 3; }");
+    ASSERT_TRUE(parent && replacement);
+    auto child = std::make_shared<ObjectClass>(1);
+    child->inherit_from(parent);
+    lpcvm::ObjectRef target = lpcvm::create_shared<LpcObject>(runtime, child);
+    lpcvm::ObjectRef other = lpcvm::create_shared<LpcObject>(other_runtime, replacement);
+    const uint8_t bytecode[] = {F_CALL_OTHER, 2, F_RETURN, 1};
+    auto call = [&](const lpcvm::ObjectRef& object, std::string_view name) {
+        lpcvm::Execution code(bytecode, sizeof(bytecode));
+        lpcvm::ReturnStack control;
+        lpcvm::DataStack stack;
+        stack.push(object);
+        stack.push(runtime->make_shared_string(name));
+        EXPECT_EQ(code.execute(control, stack, 2), 1);
+        EXPECT_TRUE(control.empty());
+        return std::get<uint32_t>(stack.top());
+    };
+    EXPECT_EQ(call(target, "value"), 1u);
+    EXPECT_EQ(call(other, "value"), 2u);
+    EXPECT_EQ(call(target, "value"), 1u);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_THROW(call(target, "hidden"), std::runtime_error);
+        EXPECT_THROW(call(target, "missing"), std::runtime_error);
+    }
+
+    *parent = *replacement;
+    EXPECT_EQ(call(target, "value"), 2u);
+    EXPECT_EQ(call(target, "missing"), 3u);
+    std::weak_ptr<ObjectClass> parent_lifetime = parent;
+    std::weak_ptr<ObjectClass> child_lifetime = child;
+    target.reset();
+    child.reset();
+    parent.reset();
+    EXPECT_TRUE(child_lifetime.expired());
+    EXPECT_TRUE(parent_lifetime.expired());
+}
+
+TEST(VMExecutorTest, MethodCachePublishesConsistentConcurrentEntries) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto compile = [&](const char* source) {
+        LpcCompiler compiler;
+        compiler.use_fabric(runtime);
+        EXPECT_TRUE(compiler.parse(source));
+        return compiler.generate_code();
+    };
+    auto first = compile("int value() { return 1; }");
+    auto second = compile("int value() { return 2; }");
+    ASSERT_TRUE(first && second);
+    auto inherited = std::make_shared<ObjectClass>(2);
+    inherited->inherit_from(first);
+    std::atomic<bool> inconsistent{false};
+    auto worker = [&](const std::shared_ptr<ObjectClass>& receiver, const ObjectClass* expected,
+                      std::size_t offset) {
+        for (int i = 0; i < 20000; ++i) {
+            lpcvm::Execution entry;
+            if (!runtime->lookup_lpc_method(receiver, "value", entry) ||
+                entry.prog_ != expected || entry.var0_ != offset ||
+                runtime->lookup_lpc_method(receiver, "missing", entry))
+                inconsistent.store(true);
+        }
+    };
+    std::thread a(worker, std::cref(inherited), first.get(), 2);
+    std::thread b(worker, std::cref(second), second.get(), 0);
+    a.join();
+    b.join();
+    EXPECT_FALSE(inconsistent.load());
+}
+
+TEST(VMExecutorTest, MethodCacheHandlesEvictionAndDistinctNames) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    std::string source;
+    for (int i = 1; i <= 80; ++i)
+        source += "int method" + std::to_string(i) + "() { return " + std::to_string(i) + "; }\n";
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(source));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int n = 1; n <= 80; ++n) {
+            const int i = pass ? 81 - n : n;
+            lpcvm::Execution entry(runtime);
+            ASSERT_TRUE(runtime->lookup_lpc_method(program, "method" + std::to_string(i), entry));
+            lpcvm::DataStack stack;
+            lpcvm::ReturnStack control;
+            ASSERT_EQ(entry.execute(control, stack), 1);
+            EXPECT_EQ(std::get<uint32_t>(stack.top()), static_cast<uint32_t>(i));
+        }
+    }
+}
+
 TEST(VMExecutorTest, RemoteCallRejectsInvalidOperands) {
     auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;

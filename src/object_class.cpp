@@ -50,14 +50,6 @@ uint64_t ObjectClass::layout_epoch() noexcept {
     return current_layout_epoch.load(std::memory_order_relaxed);
 }
 
-uint32_t ObjectClass::add_status_query(ConstPool::IndexType name, bool module) {
-    if (status_queries_.size() >= std::numeric_limits<uint32_t>::max())
-        throw std::length_error("Too many status query sites");
-    const auto index = static_cast<uint32_t>(status_queries_.size());
-    status_queries_.emplace_back(name, module);
-    return index;
-}
-
 std::string_view ObjectClass::source_file() const {
     return source_file_ == ConstPool::INVALID_INDEX
         ? std::string_view{} : const_pool_->fetch_string(source_file_)->view();
@@ -344,16 +336,21 @@ bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* e
                                 bool static_lookup) const {
     ResolvedMethod result;
     if (resolve_method(name, result, static_lookup)) {
-        if (entry) {
-            entry->start_ = result.program->bytecode() + result.binding.bytecode_offset;
-            entry->end_ = entry->start_ + result.binding.bytecode_length;
-            entry->prog_ = result.program;
-            entry->num_mounts_ = result.binding.num_mounts;
-            entry->var0_ = result.variable_base;
-        }
+        if (entry)
+            result.bind(*entry);
         return true;
     }
     return false;
+}
+
+void ObjectClass::ResolvedMethod::bind(lpcvm::Execution& entry) const {
+    if (!program)
+        throw std::invalid_argument("Resolved method has no program");
+    entry.start_ = program->bytecode() + binding.bytecode_offset;
+    entry.end_ = entry.start_ + binding.bytecode_length;
+    entry.prog_ = program;
+    entry.num_mounts_ = binding.num_mounts;
+    entry.var0_ = variable_base;
 }
 
 const VirtualTable::Binding& ObjectClass::get_method(std::size_t index) const {

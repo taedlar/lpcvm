@@ -1133,19 +1133,22 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             VM_DISPATCH();
         }
 
-        VM_HANDLER(F_QUERY_STATUS) {
+        VM_HANDLER(F_QUERY_STATUS)
+        VM_HANDLER(F_QUERY_MODULE_STATUS) {
             if (pc >= end_)
                 throw std::runtime_error("Missing status query operand");
             oparg = (extended_arg << 8) | *pc++;
             if (!prog_ || !prog_->const_pool() || fp > stack.size() || stack.size() - fp < 1)
                 throw std::runtime_error("Invalid status query operands");
             {
-                auto& site = prog_->status_query(oparg);
+                const bool module = *instruction_pc == F_QUERY_MODULE_STATUS;
+                if (oparg >= ConstPool::STRING_REF_INDEX_MASK)
+                    throw std::runtime_error("Invalid status query name");
                 const auto base = stack.size() - 1;
                 ObjectRef object;
                 if (const auto* ref = std::get_if<ObjectRef>(&stack[base])) {
                     object = *ref;
-                } else if (!site.module) {
+                } else if (!module) {
                     if (const auto* handle = std::get_if<ObjectHandle>(&stack[base]))
                         object = handle->lock();
                 } else if (is_string(stack[base])) {
@@ -1162,10 +1165,10 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 if (!object)
                     throw std::runtime_error("Status query requires a live object");
                 auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
-                if (site.module && !lpc_object && !dynamic_cast<NativeModule*>(&*object))
+                if (module && !lpc_object && !dynamic_cast<NativeModule*>(&*object))
                     throw std::runtime_error("Resource is not a module");
-                const auto name = prog_->const_pool()->fetch_string(site.name);
-                const auto queried = detail::query_object_status(object, &*name, prog_, oparg);
+                const auto name = prog_->const_pool()->fetch_string(oparg | ConstPool::STRING_REF_MARKER);
+                const auto queried = detail::query_object_status(object, &*name);
                 if (!queried)
                     throw std::runtime_error("Remote status not found: " + std::string(name->view()));
                 const int32_t result = *queried ? 1 : 0;
@@ -1217,7 +1220,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     Execution callee(target->retain_fabric());
                     if (!callee.fabric_)
                         throw std::runtime_error("Remote call requires a live fabric");
-                    if (!target->program()->lookup_method(method_name, &callee))
+                    if (!callee.fabric_->lookup_lpc_method(target->program(), method_name, callee))
                         throw std::runtime_error("Remote method not found: " + std::string(method_name));
                     callee.obj_ref_ = resource;
                     callee.self_ = target->state();
@@ -1314,7 +1317,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     Execution callee(target->retain_fabric());
                     if (!callee.fabric_)
                         throw std::runtime_error("Remote call requires a live fabric");
-                    if (!target->program()->lookup_method((*name)->view(), &callee))
+                    if (!callee.fabric_->lookup_lpc_method(target->program(), (*name)->view(), callee))
                         throw std::runtime_error("Remote method not found: " + std::string((*name)->view()));
                     callee.obj_ref_ = std::move(object);
                     callee.self_ = target->state();
