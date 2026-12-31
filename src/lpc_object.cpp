@@ -83,6 +83,19 @@ int LpcObject::call_method(void* func_identity, lpcvm::DataStack* data_stack,
     return entry.execute(*return_stack, *data_stack, static_cast<std::size_t>(num_args), has_keywords);
 }
 
+int LpcObject::call_create(lpcvm::DataStack* data_stack, lpcvm::ReturnStack* return_stack) {
+    if (!data_stack || !return_stack || !program_ || !state_)
+        return -1;
+
+    lpcvm::Execution entry(retain_fabric());
+    if (!program_->lookup_method("create", &entry, true))
+        return -1;
+
+    entry.self_ = state_.get();
+    entry.obj_ref_ = LpcObjectRef::retain(this);
+    return entry.execute(*return_stack, *data_stack);
+}
+
 LpcObject::HandleType LpcObject::create(std::shared_ptr<FabricType> sb, std::string_view name, std::shared_ptr<ObjectClass> program) {
     if (name.empty())
         throw std::invalid_argument("Object name cannot be empty");

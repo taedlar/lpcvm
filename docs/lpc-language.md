@@ -338,14 +338,25 @@ cloned. A mounted, registered native module can also expose named prototypes;
 `new(Package::Widget)` invokes its prototype factory.
 
 An optional initializer list follows `new`, for example
-`new(Package::player){ 7, name = "Ada" }`. For filesystem packages, positional
-values initialize the blueprint's own non-constant globals in declaration order; keywords select those
-globals by name, regardless of visibility. Inherited globals are not included. Unspecified globals remain
-empty. Unknown, duplicate, or surplus initializers are errors. Values are
-evaluated before cloning, and strings are retained independently of local
-buffers. Mount-name resolution and blueprint loading follow the usual fabric
-policy; an already loaded blueprint is reused. Native factories define their own
-initializer names and validation, and register clones in the package's fabric.
+`new(Package::player){ 7, name = "Ada" }`. Initializers are passed to the new
+object's public `create` method using normal positional and keyword argument
+binding. The VM does not assign object fields directly; `create` is responsible
+for initialization, including statuses and inherited state. If the object has
+no public `create` method, construction fails, including when `create` exists
+but is private. Argument-binding errors and exceptions from `create` propagate.
+Duplicate keyword names and positional initializers after keywords are rejected
+before dispatch.
+
+The same behavior applies to filesystem packages and native prototypes. A
+native prototype factory only constructs and registers the object; the VM then
+passes the initializer arguments to its public `create` method. Separately,
+when `apply_object_load` first loads an object, it invokes `create` without
+arguments, including a private `create`; an absent method is allowed. Existing
+registered objects are not initialized again. Thus mounting a blueprint can
+initialize and use it as a singleton, while `new` requires a public constructor
+on the clone. Values are evaluated before construction, and strings are
+retained independently of local buffers. Mount-name resolution and blueprint
+loading follow the usual fabric policy; an already loaded blueprint is reused.
 
 LPC modules and packages can be represented with resource descriptors in LPCVM.
 

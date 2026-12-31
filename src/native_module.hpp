@@ -17,7 +17,7 @@
 class NativeModule: public lpcvm::Object {
 public:
     using NativeMethod = int (*)(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int);
-    using NativePrototype = int (*)(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int);
+    using NativePrototype = int (*)(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*);
 
     explicit NativeModule(std::shared_ptr<FabricType> sb)
         : lpcvm::Object(std::move(sb)) {}
@@ -43,7 +43,7 @@ public:
     int call_method(void* func_identity, lpcvm::DataStack* data_stack,
                     lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords = false) override;
     int clone_prototype(void* member_identity, lpcvm::DataStack* data_stack,
-                        lpcvm::ReturnStack* return_stack, int num_initializers) override;
+                        lpcvm::ReturnStack* return_stack) override;
 
 private:
     struct MethodEntry {

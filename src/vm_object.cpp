@@ -19,6 +19,16 @@ void Object::initialize_status_storage(std::size_t count) {
     }
 }
 
+int Object::call_create(DataStack* data_stack, ReturnStack* return_stack) {
+    if (!data_stack || !return_stack)
+        return -1;
+    const auto fabric = retain_fabric();
+    if (!fabric)
+        throw std::runtime_error("Create requires a live fabric");
+    const auto identity = fabric->make_shared_string("create");
+    return call_method(&*identity, data_stack, return_stack, 0);
+}
+
 std::optional<bool> Object::query_status(void* member_identity) const {
     if (!member_identity)
         return std::nullopt;

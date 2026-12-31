@@ -161,7 +161,11 @@ A missing hook or any other result denies loading; policy exceptions propagate.
 Without a master loading is allowed. Existing objects bypass this load policy.
 `resource_mount` still controls name binding independently. The base runtime
 cannot load objects; `Sandbox` supplies LPC compilation and loading. Names should
-use the sandbox's normalized object keys (for example `std/player`).
+use the sandbox's normalized object keys (for example `std/player`). A newly
+loaded object receives `create` once through `call_create` before the resource
+is used; this load-time dispatch may call a private LPC `create`, while a
+missing method is allowed. Existing registered objects are not initialized
+again.
 
 ## `lpcvm::Execution`
 1. Prepare bytecode of `ObjectClass`

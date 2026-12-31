@@ -78,11 +78,15 @@ object is not already registered.
 - Without a master, loading is permitted. After permission, it calls
   `fabric.load_object(PathType(name))`, or `fabric.load_object(*load_path)`
   if a source path is supplied. The supplied path does not change lookup or
-  the name presented to policy. A returned object is assigned to
-  `object` and returns success; an empty result returns
-  `LPCVM_APPLY_RESOURCE_NOT_FOUND`.
+  the name presented to policy. A newly returned object receives its
+  `call_create` lifecycle method, which may resolve a private LPC `create`;
+  an absent method is allowed. Existing registered objects are not initialized
+  again. A successful object is assigned to `object` and returns success; an
+  empty result returns `LPCVM_APPLY_RESOURCE_NOT_FOUND`.
 - On denied and not-found results, `object` is empty. Exceptions from the policy
-  or load service propagate.
+  or load service propagate. If lifecycle initialization throws or returns an
+  invalid stack result, the newly loaded registration is removed and the error
+  propagates.
 
 Resource-name mapping and object loading are separate decisions:
 `resource_mount` resolves a mount name, while `object_load` controls whether a

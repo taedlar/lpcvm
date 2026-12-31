@@ -235,9 +235,8 @@ int NativeModule::call_method(void* func_identity, lpcvm::DataStack* data_stack,
 }
 
 int NativeModule::clone_prototype(void* member_identity, lpcvm::DataStack* data_stack,
-                                  lpcvm::ReturnStack* return_stack, int num_initializers) {
-    if (!finalized_ || !member_identity || !data_stack || !return_stack || num_initializers < 0 ||
-        static_cast<std::size_t>(num_initializers) > data_stack->size() / 2)
+                                  lpcvm::ReturnStack* return_stack) {
+    if (!finalized_ || !member_identity || !data_stack || !return_stack)
         return -1;
     const auto* identity = static_cast<const LpcString*>(member_identity);
     const auto it = std::lower_bound(prototypes_.begin(), prototypes_.end(), identity,
@@ -248,10 +247,10 @@ int NativeModule::clone_prototype(void* member_identity, lpcvm::DataStack* data_
         return -1;
     const auto size = data_stack->size();
     const auto frames = return_stack->size();
-    const int result = it->factory(this, data_stack, return_stack, num_initializers);
+    const int result = it->factory(this, data_stack, return_stack);
     if (result == -1 && data_stack->size() == size && return_stack->size() == frames)
         return -1;
-    if (result != 1 || data_stack->size() != size - 2 * static_cast<std::size_t>(num_initializers) + 1 ||
+    if (result != 1 || data_stack->size() != size + 1 ||
         return_stack->size() != frames)
         throw std::runtime_error("Invalid prototype factory stack result");
     const auto* handle = std::get_if<lpcvm::ObjectHandle>(&data_stack->top());

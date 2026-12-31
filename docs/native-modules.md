@@ -259,33 +259,32 @@ is not a callable method and is not included in `export_methods()` or method
 imports. It shares the method namespace, so a prototype and method cannot have
 the same name.
 
-The factory receives the package as `NativeModule*`, both VM stacks, and the
-initializer count. The top `2 * num_initializers` data-stack slots contain
-key/value pairs in source order. A void key (`std::monostate`) denotes a
-positional initializer; a string key denotes a named initializer. The factory
-defines the supported names, types, ordering, and duplicate policy. It must
-validate them itself.
+The factory callback receives the package as `NativeModule*` and both VM
+stacks. It does not receive initializer arguments. Its only responsibility is
+to construct and register the object; after the factory returns, the VM passes
+the initializer list to the new object's public `create` method using normal
+positional and keyword argument binding. The clone must expose a public
+`create`; missing and private methods are errors. See [LPC packages and
+modules](lpc-language.md#lpc-packages-and-modules) for the separate
+load-time behavior of mounted objects.
 
-On success, a factory consumes all initializer pairs, pushes exactly one live
-object handle registered in the package's fabric, leaves the return stack
-unchanged, and returns `1`. The VM verifies the resulting stack shape, that the
-handle locks, and that the target is registered in that same fabric. For an
-unknown prototype, dispatch returns `-1` without changing either stack. If a
-factory returns `-1`, it must also leave both stacks unchanged. Invalid
-initializers and construction failures should throw. If construction registers
-an object before later work can fail, the factory must remove that partial
+On success, a factory pushes exactly one live object handle registered in the
+package's fabric, leaves the return stack unchanged, and returns `1`. It must
+not alter any preexisting data-stack entries. The VM verifies the resulting
+stack shape, that the handle locks, and that the target is registered in that
+same fabric. For an unknown prototype, dispatch returns `-1` without changing
+either stack. If a factory returns `-1`, it must also leave both stacks
+unchanged. Construction failures should throw. If construction registers an
+object before later work can fail, the factory must remove that partial
 registration before rethrowing.
 
-Initializer strings may be stack temporaries or buffers. Copy or intern any
-borrowed string data that the created object retains. A common cleanup pattern
-is to register the new object, then remove that registration if transferring
-its handle to the stack fails:
+A common cleanup pattern is to register the new object, then remove that
+registration if transferring its handle to the stack fails:
 
 ```cpp
 const auto handle = fabric->emplace_object(
     lpcvm::create_shared<Widget>(fabric, object_name, value));
 try {
-    stack->pop_n(static_cast<std::size_t>(num_initializers) * 2);
     stack->push(handle);
 } catch (...) {
     fabric->destruct_object(handle);
@@ -374,10 +373,10 @@ mount ("native-package" => Package);
 object widget = new(Package::Widget){ 7, label = "demo" };
 ```
 
-The factory receives each initializer as a key/value pair. Positional values
-have a void key; named values have a string key. The factory, rather than the
-compiler, validates names and values. A prototype object can then be called
-like any other LPC object.
+The initializer list is passed to the new object's public `create` method.
+The factory only constructs and registers the object; it does not receive the
+initializer values. A prototype object can then be called like any other LPC
+object.
 
 ## Lifetimes, Imports, and Resolution
 
@@ -421,8 +420,9 @@ Before publishing a module, verify:
   validate value types explicitly.
 - Method callbacks consume normalized inputs, produce the declared number of
   values, and preserve the return-stack depth.
-- Prototype factories validate all initializer pairs, register their result in
-  the package fabric, and clean up partial registrations on exceptions.
+- Prototype factories register their result in the package fabric and clean up
+  partial registrations on exceptions. Initializer validation belongs to the
+  resulting object's public `create` method.
 - Any imported method's original module and fabric remain alive for the
   required duration.
 - The module exposes only host capabilities appropriate to the LPC code that

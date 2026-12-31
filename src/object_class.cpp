@@ -261,9 +261,10 @@ bool ObjectClass::resolve_method(std::string_view name, VirtualTable::Binding& b
     return false;
 }
 
-bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* entry) const {
+bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* entry,
+                                bool static_lookup) const {
     VirtualTable::Binding out_binding;
-    if (resolve_method(name, out_binding)) {
+    if (resolve_method(name, out_binding, static_lookup)) {
         if (entry) {
             entry->start_ = out_binding.program->bytecode() + out_binding.bytecode_offset;
             entry->end_ = entry->start_ + out_binding.bytecode_length;

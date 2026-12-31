@@ -109,9 +109,44 @@ public:
     int call_method(void* identity, lpcvm::DataStack* stack, lpcvm::ReturnStack*,
                     int count, bool has_keywords) override {
         const auto fabric = retain_fabric();
+        const auto create_name = fabric->make_shared_string("create");
         const auto value_name = fabric->make_shared_string("value");
         const auto flag_name = fabric->make_shared_string("flag");
         const auto void_name = fabric->make_shared_string("nothing");
+        if (identity == &*create_name) {
+            if (count < (has_keywords ? 1 : 0))
+                throw std::runtime_error("Invalid create argument count");
+            const auto positional = static_cast<std::size_t>(count - (has_keywords ? 1 : 0));
+            if (positional > 1)
+                throw std::runtime_error("Too many create arguments");
+            std::optional<int32_t> created_value;
+            if (positional == 1) {
+                if (const auto* number = std::get_if<int32_t>(&(*stack)[stack->size() - count]))
+                    created_value = *number;
+                else if (const auto* number = std::get_if<uint32_t>(&(*stack)[stack->size() - count]))
+                    created_value = static_cast<int32_t>(*number);
+                else
+                    throw std::runtime_error("Widget value must be an integer");
+            }
+            if (has_keywords) {
+                const auto* mapping = std::get_if<LpcMappingRef>(&stack->top());
+                if (!mapping || !*mapping || (*mapping)->size() != 1)
+                    throw std::runtime_error("Invalid widget create keywords");
+                const auto* named_value = (*mapping)->find({value_name});
+                if (!named_value || created_value)
+                    throw std::runtime_error("Unknown or duplicate widget initializer");
+                if (const auto* number = std::get_if<int32_t>(&named_value->value))
+                    created_value = *number;
+                else if (const auto* number = std::get_if<uint32_t>(&named_value->value))
+                    created_value = static_cast<int32_t>(*number);
+                else
+                    throw std::runtime_error("Widget value must be an integer");
+            }
+            if (created_value)
+                value_ = *created_value;
+            stack->pop_n(static_cast<std::size_t>(count));
+            return 0;
+        }
         if (identity == &*value_name && count == 0) {
             stack->push(value_);
             return 1;
@@ -141,26 +176,12 @@ public:
 private:
     uint32_t sequence_ = 0;
     static int create_widget(NativeModule* module, lpcvm::DataStack* stack,
-                             lpcvm::ReturnStack*, int count) {
+                             lpcvm::ReturnStack*) {
         auto* package = static_cast<PrototypePackage*>(module);
-        if (count > 1)
-            throw std::runtime_error("Too many widget initializers");
-        int32_t value = 0;
-        if (count) {
-            const auto base = stack->size() - 2;
-            if (!std::holds_alternative<std::monostate>((*stack)[base]) &&
-                stack->string_at(base) != "value")
-                throw std::runtime_error("Unknown widget initializer");
-            if (const auto* n = std::get_if<uint32_t>(&(*stack)[base + 1]))
-                value = static_cast<int32_t>(*n);
-            else
-                throw std::runtime_error("Widget value must be an integer");
-        }
         auto fabric = package->retain_fabric();
         auto name = std::string("native-widget#") + std::to_string(++package->sequence_);
-        auto handle = fabric->emplace_object(lpcvm::create_shared<NativeThing>(fabric, name, value));
+        auto handle = fabric->emplace_object(lpcvm::create_shared<NativeThing>(fabric, name, 0));
         try {
-            stack->pop_n(static_cast<std::size_t>(count) * 2);
             stack->push(handle);
         } catch (...) {
             fabric->destruct_object(handle);
@@ -168,7 +189,7 @@ private:
         }
         return 1;
     }
-    static int broken(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; }
+    static int broken(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*) { return 1; }
 };
 
 class NativeCallTest : public testing::Test {
@@ -337,7 +358,7 @@ TEST_F(NativeCallTest, NativePackageClonesCallableVmObjects) {
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     stack.push(int32_t{123});
-    EXPECT_EQ(package->clone_prototype(&*missing, &stack, &control, 0), -1);
+    EXPECT_EQ(package->clone_prototype(&*missing, &stack, &control), -1);
     EXPECT_EQ(stack.size(), 1u);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 123);
     EXPECT_TRUE(control.empty());
@@ -369,14 +390,15 @@ TEST_F(NativeCallTest, NativePackageClonesCallableVmObjects) {
 
 TEST(NativePrototypeTest, PrototypeAndMethodNamesMustBeDistinct) {
     auto fabric = std::make_shared<ManagedRuntime>();
-    auto factory = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 0; };
+    auto factory = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*) { return 0; };
+    auto method = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 0; };
     NativeModule duplicate(fabric);
     duplicate.add_prototype("same", factory);
     duplicate.add_prototype("same", factory);
     EXPECT_THROW(duplicate.finalize_methods(), std::invalid_argument);
     NativeModule conflict(fabric);
     SymbolSignature signature{};
-    conflict.add_method("same", signature, factory);
+    conflict.add_method("same", signature, method);
     conflict.add_prototype("same", factory);
     EXPECT_THROW(conflict.finalize_methods(), std::invalid_argument);
 }
@@ -384,7 +406,7 @@ TEST(NativePrototypeTest, PrototypeAndMethodNamesMustBeDistinct) {
 TEST(NativePrototypeTest, RegisteredCallbacksCannotReportInvalidResults) {
     auto fabric = std::make_shared<ManagedRuntime>();
     auto invalid_method = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return -1; };
-    auto invalid_factory = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*, int) { return 1; };
+    auto invalid_factory = [](NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*) { return 1; };
     NativeModule module(fabric);
     SymbolSignature signature{};
     module.add_method("method", signature, invalid_method);
@@ -395,7 +417,7 @@ TEST(NativePrototypeTest, RegisteredCallbacksCannotReportInvalidResults) {
     auto method = fabric->make_shared_string("method");
     auto prototype = fabric->make_shared_string("prototype");
     EXPECT_THROW(module.call_method(&*method, &stack, &control, 0), std::runtime_error);
-    EXPECT_THROW(module.clone_prototype(&*prototype, &stack, &control, 0), std::runtime_error);
+    EXPECT_THROW(module.clone_prototype(&*prototype, &stack, &control), std::runtime_error);
 }
 
 TEST_F(NativeCallTest, GlobalNativePackageAndNativeVarargMapping) {

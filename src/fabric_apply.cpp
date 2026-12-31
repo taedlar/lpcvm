@@ -66,8 +66,30 @@ int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view na
         }, stack.top());
         if (!allowed) return LPCVM_APPLY_DENIED;
     }
-    object = sb.load_object(load_path ? *load_path : PathType(std::string(requested->view()))).lock();
-    return object ? LPCVM_APPLY_SUCCESS : LPCVM_APPLY_RESOURCE_NOT_FOUND;
+    const auto loaded = sb.load_object(
+        load_path ? *load_path : PathType(std::string(requested->view()))).lock();
+    if (!loaded)
+        return LPCVM_APPLY_RESOURCE_NOT_FOUND;
+
+    DataStack create_stack;
+    ReturnStack create_control;
+    try {
+        const int result = (*loaded)->call_create(&create_stack, &create_control);
+        if (result == -1) {
+            if (!create_stack.empty() || !create_control.empty())
+                throw std::runtime_error("Missing create method modified its call state");
+        } else if (result < 0 || result > 1 ||
+                   create_stack.size() != static_cast<std::size_t>(result) ||
+                   !create_control.empty()) {
+            throw std::runtime_error("Invalid create method stack result");
+        }
+    } catch (...) {
+        sb.destruct_object(ObjectHandle(*loaded));
+        throw;
+    }
+
+    object = *loaded;
+    return LPCVM_APPLY_SUCCESS;
 }
 
 int apply_object_status(bool& value, const ObjectRef& object, void* member_identity) {

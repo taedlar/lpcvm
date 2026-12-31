@@ -524,16 +524,22 @@ public:
                              int num_args, bool has_keywords = false) { return -1; }
 
     /**
-     * Clone a named Prototype member of this package. The top 2*num_initializers
-     * slots are key/value pairs in source order; a void key denotes a positional
-     * initializer. On success consume the pairs, push one registered object
-     * handle and return 1. Return -1 without changing either stack when the
-     * prototype is unavailable. Invalid initializers and construction failures
-     * throw; factories must clean up any partially registered object.
+     * Invoke this object's create lifecycle method with no arguments. LPC
+     * objects may resolve a private create here; ordinary method dispatch
+     * remains subject to visibility. Return -1 if create is not defined.
+     */
+    virtual int call_create(DataStack* data_stack, ReturnStack* return_stack);
+
+    /**
+     * Clone a named Prototype member of this package. On success push one
+     * registered object handle and return 1. Return -1 without changing either
+     * stack when the prototype is unavailable. Factories do not receive
+     * initializers; the VM passes them to the clone's public create method.
+     * Missing or inaccessible create methods make cloning fail.
      * Identities are LpcString pointers interned in this object's fabric.
      */
     virtual int clone_prototype(void* member_identity, DataStack* data_stack,
-                                ReturnStack* return_stack, int num_initializers) { return -1; }
+                                ReturnStack* return_stack) { return -1; }
 
     std::shared_ptr<FabricType> retain_fabric() const noexcept { return weak_fabric_.lock(); }
 

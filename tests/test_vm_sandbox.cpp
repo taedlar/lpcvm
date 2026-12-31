@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "config.hpp"
+#include "fabric_apply.hpp"
 #include "vm_sandbox.hpp"
 #include "vm_executor.hpp"
 #include "lpc_compiler.hpp"
@@ -556,10 +557,54 @@ TEST_F(SandboxFileTest, ModuleCallsLoadOnceAndRetainState) {
     EXPECT_TRUE(sandbox->find_object("std/module").expired());
 }
 
+TEST_F(SandboxFileTest, PrivateCreateRunsOnLoadButPreventsCloning) {
+    std::ofstream(root / "std/player.lpc") <<
+        "int created; private void create() { created = 1; } "
+        "int count() { return created; }";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    ObjectRef blueprint;
+    ASSERT_EQ(apply_object_load(*sandbox, blueprint, "std/player", "caller.lpc", {}),
+              LPCVM_APPLY_SUCCESS);
+    ASSERT_TRUE(blueprint);
+
+    const auto count_name = sandbox->make_shared_string("count");
+    DataStack stack;
+    ReturnStack control;
+    ASSERT_EQ(blueprint->call_method(&*count_name, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 1u);
+    stack.pop();
+
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("std/" => Package);
+        object make() { return new(Package::player); }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    Execution entry(sandbox);
+    ASSERT_TRUE(program->lookup_method("make", &entry));
+    EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
+    EXPECT_TRUE(sandbox->find_object("std/player#1").expired());
+
+    DataStack verify_stack;
+    ReturnStack verify_control;
+    ASSERT_EQ(blueprint->call_method(&*count_name, &verify_stack, &verify_control, 0), 1);
+    EXPECT_EQ(std::get<uint32_t>(verify_stack.top()), 1u);
+
+    std::ofstream(root / "std/broken.lpc") << "int create() { return 1 / 0; }";
+    ObjectRef broken;
+    EXPECT_THROW(apply_object_load(*sandbox, broken, "std/broken", "caller.lpc", {}),
+                 std::runtime_error);
+    EXPECT_TRUE(sandbox->find_object("std/broken").expired());
+}
+
 TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
     std::ofstream(root / "std/base.lpc") << "int inherited; int parent() { return inherited; }";
     std::ofstream(root / "std/player.lpc") <<
         "inherit \"/std/base\"; int first; string label; int last; "
+        "int create(int initial, ...args) { first = initial; label = args[\"label\"]; "
+        "last = args[\"last\"]; return 0; } "
         "int get() { return first + last; } string text() { return label; }";
     // The source must win over an extensionless file with the same name.
     std::ofstream(root / "std/player") << "int wrong() { return 1; }";
@@ -571,7 +616,7 @@ TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
         object make() { return new(Package::player){ 7, label = "a" + "b", last = 9 }; }
         object local() {
             mount ("std/" => Local);
-            using (Local) return new(::player){ last = 2, first = 3 };
+            using (Local) return new(::player){ 3, last = 2, label = "c" };
         }
     )"));
     auto program = compiler.generate_code();
@@ -613,17 +658,20 @@ TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
 
 TEST_F(SandboxFileTest, PackageInitializersNormalizeStatuses) {
     std::ofstream(root / "std/player.lpc") <<
-        "public status ready = 1; int count; public status seen; int get_count() { return count; }";
+        "public status ready = 1; int count; public status seen; "
+        "int create(...args) { ready = args[\"ready\"]; count = args[\"count\"]; "
+        "seen = args[\"seen\"]; return 0; } "
+        "int get_count() { return count; }";
     auto sandbox = std::make_shared<Sandbox>(root);
     LpcCompiler compiler;
     compiler.use_fabric(sandbox);
     ASSERT_TRUE(compiler.parse(R"(
         mount ("std/" => Package);
         int main() {
-            object a = new(Package::player);
-            object b = new(Package::player){ ready = 0 };
-            object c = new(Package::player){ ready = "yes" };
-            object d = new(Package::player){ 0, 7, "yes" };
+            object a = new(Package::player){ ready = 1, count = 0, seen = 0 };
+            object b = new(Package::player){ ready = 0, count = 0, seen = 0 };
+            object c = new(Package::player){ ready = "yes", count = 0, seen = 0 };
+            object d = new(Package::player){ ready = 0, count = 7, seen = "yes" };
             return a->ready + b->ready * 2 + c->ready * 4
                 + d->ready * 8 + d->seen * 16 + d->get_count() * 32;
         }
@@ -672,7 +720,6 @@ TEST_F(SandboxFileTest, PackageNewRejectsInvalidInputsAndHonorsLoadPolicy) {
         object wrong() { return new(NotPackage::player); }
         object extra() { return new(Package::player){1, 2, 3}; }
         object unknown() { return new(Package::player){missing = 1}; }
-        object duplicate() { return new(Package::player){1, first = 2}; }
         object denied() { return new(Package::player); }
     )"));
     auto program = compiler.generate_code();
@@ -684,12 +731,14 @@ TEST_F(SandboxFileTest, PackageNewRejectsInvalidInputsAndHonorsLoadPolicy) {
         ReturnStack control;
         return entry.execute(control, stack);
     };
-    for (const char* method : {"missing", "wrong", "extra", "unknown", "duplicate"}) {
+    for (const char* method : {"missing", "wrong", "extra", "unknown"}) {
         SCOPED_TRACE(method);
         EXPECT_THROW(run(method), std::runtime_error);
     }
+    std::size_t clone_count = 0;
     for (const auto& [name, object] : sandbox->objects())
-        EXPECT_EQ(name.find('#'), std::string_view::npos);
+        clone_count += name.find('#') != std::string_view::npos;
+    EXPECT_EQ(clone_count, 0u);
     sandbox->destruct_object(sandbox->find_object("std/player"));
     LpcCompiler policy;
     policy.use_fabric(sandbox);
@@ -704,7 +753,7 @@ TEST_F(SandboxFileTest, PackageNewRejectsInvalidInputsAndHonorsLoadPolicy) {
 }
 
 TEST_F(SandboxFileTest, PackageNewUsesMappedMountAndLoadPolicyOnce) {
-    std::ofstream(root / "std/player.lpc") << "int value;";
+    std::ofstream(root / "std/player.lpc") << "int value; int create() { return 0; }";
     auto sandbox = std::make_shared<Sandbox>(root);
     struct Policy : NativeModule {
         using NativeModule::NativeModule;
