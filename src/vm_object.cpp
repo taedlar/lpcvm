@@ -19,19 +19,13 @@ void Object::initialize_status_storage(std::size_t count) {
     }
 }
 
-bool Object::query_status(void* member_identity) const {
+std::optional<bool> Object::query_status(void* member_identity) const {
     if (!member_identity)
-        return false;
+        return std::nullopt;
     const auto index = resolve_status(member_identity);
-    return index && status_at(*index);
-}
-
-bool Object::query_status(std::string_view name) const {
-    auto fabric = retain_fabric();
-    if (!fabric)
-        throw std::runtime_error("Status query requires a live fabric");
-    const auto identity = fabric->make_shared_string(name);
-    return query_status(&*identity);
+    if (!index)
+        return std::nullopt;
+    return status_at(*index);
 }
 
 bool Object::set_status(void* member_identity, bool value) {

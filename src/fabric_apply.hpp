@@ -46,8 +46,9 @@ namespace lpcvm {
     int apply_object_status(bool& value, const ObjectRef& object, void* member_identity);
 
     namespace detail {
-        // Shared external dispatch; a program and site enable the LPC lookup cache.
-        int apply_object_status(bool& value, const ObjectRef& object, void* member_identity,
+        // Shared external lookup; a program and site enable the LPC lookup cache.
+        // nullopt means the status is not exposed; false is a resolved unset status.
+        std::optional<bool> query_object_status(const ObjectRef& object, void* member_identity,
             const ObjectClass* program, std::size_t site_index);
 
         // VM-only path for a previously resolved physical status index.

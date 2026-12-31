@@ -42,10 +42,11 @@ Ordinary global-variable declaration initializers are unchanged.
 Each instance stores statuses as packed bits. Assignments convert their input
 using LPC truthiness; the assignment expression returns integer `0` or `1`. Public
 statuses are queried at runtime with `object->name` or a mounted module's
-`Alias::name`. Unknown, false, and inaccessible statuses all return `0`;
-methods and prototypes are not statuses. The target must be live, and a
-missing or denied module is an error. Query expressions are read-only: only
-the owning LPC code can assign its status directly. Object construction
+`Alias::name`. A resolved status whose value is false returns `0`; an unknown
+or inaccessible status raises a runtime error. Methods and prototypes are not
+statuses. The target must be live, and a missing or denied module is an error.
+Query expressions are read-only: only the owning LPC code can assign its status
+directly. Object construction
 initializer lists can also initialize the new object's own status slots, even
 when private, with the same truthiness conversion. LPC object query sites cache
 the resolved status location for the most recently observed class, not its value; native
