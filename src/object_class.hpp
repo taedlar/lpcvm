@@ -38,7 +38,6 @@ public:
     const LpcStringRef& get_mount_name(std::size_t index) const { return mount_names_.at(index); }
     std::size_t num_variables() const { return num_variables_; }
     std::size_t num_variables_inheriting() const;
-    const std::vector<LpcStringRef>& variable_names() const { return variable_names_; }
     bool is_status_variable(std::size_t index) const;
     std::optional<std::size_t> lookup_status(std::string_view name) const;
     std::shared_ptr<const ObjectStateLayout> state_layout() const;
@@ -148,7 +147,6 @@ private:
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;
     std::size_t num_variables_; // (not including inherited variables)
-    std::vector<LpcStringRef> variable_names_; // indexed by local variable slot; null for unnamed slots
     struct Status {
         std::size_t index;
         bool is_public;

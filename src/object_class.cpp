@@ -93,24 +93,16 @@ std::optional<ObjectClass::SourceLocation> ObjectClass::lookup_source_location(c
 ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* globals)
     : num_variables_(num_vars) {
     if (globals) {
-        variable_names_.resize(num_vars);
         for (const auto& [name, entry] : globals->symbols()) {
-            const bool variable = !entry->signature.b.is_function && !entry->signature.b.is_const &&
-                entry->signature.b.data_type != T_RESOURCE &&
-                entry->signature.b.data_type != T_INHERITANCE && entry->value &&
-                std::holds_alternative<uint32_t>(*entry->value);
             const bool status = entry->signature.b.data_type == T_STATUS && entry->value &&
                 std::holds_alternative<uint32_t>(*entry->value);
-            if (variable || status) {
+            if (status) {
                 if (!consts)
-                    throw std::invalid_argument("Object class names require a constant table");
+                    throw std::invalid_argument("Status names require a constant table");
                 auto interned = consts->intern_string(name);
                 const auto index = std::get<uint32_t>(*entry->value);
-                if (variable)
-                    variable_names_.at(index) = interned;
-                if (status)
-                    statuses_.emplace(std::move(interned), Status{index,
-                        static_cast<bool>(entry->signature.b.is_public)});
+                statuses_.emplace(std::move(interned), Status{index,
+                    static_cast<bool>(entry->signature.b.is_public)});
             }
         }
     }
