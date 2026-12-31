@@ -868,7 +868,11 @@ Bytecode& Bytecode::emit_expression(const ASTNode& expr) {
             if (!prog_)
                 throw std::runtime_error("Status query requires a program");
             set_source_location(expr);
-            emit(F_QUERY_STATUS, prog_->add_status_query(query.name_idx, query.module));
+            if (!(query.name_idx & ConstPool::STRING_REF_MARKER) ||
+                query.name_idx == ConstPool::INVALID_INDEX)
+                throw std::runtime_error("Invalid status query name");
+            emit(query.module ? F_QUERY_MODULE_STATUS : F_QUERY_STATUS,
+                 query.name_idx & ConstPool::STRING_REF_INDEX_MASK);
         },
         [&](const AST::FunctionCall& func_call) {
             const auto& entry = func_call.entry;

@@ -799,40 +799,82 @@ TEST(LpcObjectTest, StatusQueryCacheInvalidatesWhenAnAncestorChanges) {
 }
 
 TEST(LpcObjectTest, StatusQueryCachePublishesConsistentConcurrentEntries) {
-    ObjectClass::StatusQuery site(0, false);
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler first_compiler;
+    first_compiler.use_fabric(runtime);
+    ASSERT_TRUE(first_compiler.parse("public status ready;"));
+    auto first_program = first_compiler.generate_code();
+    LpcCompiler second_compiler;
+    second_compiler.use_fabric(runtime);
+    ASSERT_TRUE(second_compiler.parse("int value; public status ready;"));
+    auto second_program = second_compiler.generate_code();
+    ASSERT_TRUE(first_program && second_program);
     std::atomic<bool> inconsistent{false};
-    auto worker = [&](uint64_t id) {
+    auto worker = [&](const ObjectClass& program, std::size_t expected) {
         for (int i = 0; i < 20000; ++i) {
-            site.remember(id, id, static_cast<std::size_t>(id));
-            std::optional<std::size_t> index;
-            if (site.lookup(id, id, index) && index != id)
+            if (runtime->lookup_lpc_status(program, "ready") != expected ||
+                runtime->lookup_lpc_status(program, "missing"))
                 inconsistent.store(true);
         }
     };
-    std::thread first(worker, 1);
-    std::thread second(worker, 2);
+    std::thread first(worker, std::cref(*first_program), 0);
+    std::thread second(worker, std::cref(*second_program), 1);
     first.join();
     second.join();
     EXPECT_FALSE(inconsistent.load());
 }
 
-TEST(LpcObjectTest, StatusQuerySitesSupportExtendedBytecodeOperands) {
+TEST(LpcObjectTest, StatusQueryCacheUsesEachObjectsLayout) {
     auto runtime = std::make_shared<ManagedRuntime>();
-    std::string source = "public status ready = 1;\n";
+    auto compile = [&](const char* source) {
+        LpcCompiler compiler;
+        compiler.use_fabric(runtime);
+        EXPECT_TRUE(compiler.parse(source));
+        return compiler.generate_code();
+    };
+    auto parent = compile("public status other; public status ready = 1;");
+    auto replacement = compile("int other; public status ready;");
+    ASSERT_TRUE(parent && replacement);
+    auto child = std::make_shared<ObjectClass>();
+    child->inherit_from(parent);
+    auto old_object = lpcvm::create_shared<LpcObject>(runtime, child);
+    auto ready = runtime->make_shared_string("ready");
+    EXPECT_EQ(lpcvm::detail::query_object_status(old_object, &*ready), true);
+
+    *parent = *replacement;
+    auto new_object = lpcvm::create_shared<LpcObject>(runtime, child);
+    EXPECT_EQ(lpcvm::detail::query_object_status(new_object, &*ready), false);
+    EXPECT_EQ(lpcvm::detail::query_object_status(old_object, &*ready), true);
+    EXPECT_EQ(lpcvm::detail::query_object_status(new_object, &*ready), false);
+}
+
+TEST(LpcObjectTest, StatusQueryNamesSupportExtendedBytecodeOperands) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    std::string source;
     for (int i = 0; i < 260; ++i)
-        source += "int q" + std::to_string(i) + "(object target) { return target->ready; }\n";
+        source += "public status s" + std::to_string(i) + (i == 259 ? " = 1;\n" : ";\n");
+    for (int i = 0; i < 260; ++i)
+        source += "int q" + std::to_string(i) + "(object target) { return target->s" +
+                  std::to_string(i) + "; }\n";
     LpcCompiler compiler;
     compiler.use_fabric(runtime);
     ASSERT_TRUE(compiler.parse(source));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
+    ASSERT_GT(compiler.get_consts()->find(std::string_view("s259")) &
+                  ConstPool::STRING_REF_INDEX_MASK, 255u);
     auto object = lpcvm::create_shared<LpcObject>(runtime, program);
-    auto method = runtime->make_shared_string("q259");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
-    stack.push(lpcvm::ObjectHandle(object));
-    ASSERT_EQ(object->call_method(&*method, &stack, &control, 1), 1);
-    EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int n = 0; n < 260; ++n) {
+            const int i = pass ? 259 - n : n;
+            auto method = runtime->make_shared_string("q" + std::to_string(i));
+            stack.push(lpcvm::ObjectHandle(object));
+            ASSERT_EQ(object->call_method(&*method, &stack, &control, 1), 1);
+            EXPECT_EQ(std::get<int32_t>(stack.pop()), i == 259 ? 1 : 0);
+        }
+    }
 }
 
 TEST(LpcObjectTest, FailedStatusInitializerDoesNotReplaceRegisteredObject) {

@@ -50,10 +50,10 @@ or inaccessible status raises a runtime error. Methods and prototypes are not
 statuses. The target must be live, and a missing or denied module is an error.
 Query expressions are read-only: only the owning LPC code can assign its status
 directly. Object construction initializer lists pass arguments to `create`,
-which may assign statuses. LPC object query sites cache
-the resolved status location for the most recently observed class, not its value; native
-objects handle fallback queries through `query_status`. The receiver's fabric
-can provide a computed status before either fallback is used.
+which may assign statuses. Each receiver fabric caches resolved LPC status
+slots by class and name, not their values; native objects handle fallback
+queries through `query_status`. The receiver's fabric can provide a computed
+status before either fallback is used.
 
 Statuses are private by default; `public` permits external queries. Inherited
 status lookup follows public inheritance and searches parents in reverse

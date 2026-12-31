@@ -70,6 +70,7 @@
     X(F_LOAD_STATUS) \
     X(F_STORE_STATUS) \
     X(F_QUERY_STATUS) \
+    X(F_QUERY_MODULE_STATUS) \
 
 /// F_BIND_MOUNT stores and consumes a string module name in a local descriptor slot.
 /// F_LOAD_MOUNT pushes the bound module name from a local descriptor slot.
@@ -111,8 +112,8 @@
 /// F_MOVE_OBJECT consumes [environment, object], moves the object, and leaves the environment.
 /// F_LOAD_STATUS and F_STORE_STATUS access a Boolean object-state slot; stores
 /// normalize the stack top to integer zero or one and leave it as the result.
-/// F_QUERY_STATUS consumes [object or module descriptor] and pushes integer
-/// zero or one; its operand selects a program-owned query site and name.
+/// F_QUERY_STATUS and F_QUERY_MODULE_STATUS consume an object or module descriptor
+/// and push integer zero or one; the operand is an unmarked string pool index.
 /// An unresolved status raises a runtime error in the LPC caller.
 /// These containment opcodes require a zero argument and object handles as operands.
 /// F_SWAP exchanges the top two stack values; its argument must be zero.

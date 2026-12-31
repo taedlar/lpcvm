@@ -50,14 +50,6 @@ uint64_t ObjectClass::layout_epoch() noexcept {
     return current_layout_epoch.load(std::memory_order_relaxed);
 }
 
-uint32_t ObjectClass::add_status_query(ConstPool::IndexType name, bool module) {
-    if (status_queries_.size() >= std::numeric_limits<uint32_t>::max())
-        throw std::length_error("Too many status query sites");
-    const auto index = static_cast<uint32_t>(status_queries_.size());
-    status_queries_.emplace_back(name, module);
-    return index;
-}
-
 std::string_view ObjectClass::source_file() const {
     return source_file_ == ConstPool::INVALID_INDEX
         ? std::string_view{} : const_pool_->fetch_string(source_file_)->view();

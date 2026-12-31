@@ -4,6 +4,48 @@
 #include "object_class.hpp"
 #include "fabric.hpp"
 #include <algorithm>
+#include <array>
+
+struct ManagedRuntime::StatusQueryCache {
+    struct Entry {
+        uint64_t receiver = 0;
+        uint64_t epoch = 0;
+        std::string name;
+        std::optional<std::size_t> index;
+    };
+    std::array<Entry, 64> entries;
+    std::size_t last = 0;
+};
+
+ManagedRuntime::ManagedRuntime() = default;
+
+std::optional<std::size_t> ManagedRuntime::lookup_lpc_status(const ObjectClass& program,
+                                                             std::string_view name) {
+    const auto receiver = program.identity();
+    const auto epoch = ObjectClass::layout_epoch();
+    std::lock_guard lock(status_query_mutex_);
+    if (!status_query_cache_)
+        status_query_cache_ = std::make_unique<StatusQueryCache>();
+    const auto matches = [&](const StatusQueryCache::Entry& entry) {
+        return entry.receiver == receiver && entry.epoch == epoch && entry.name == name;
+    };
+    if (const auto& recent = status_query_cache_->entries[status_query_cache_->last]; matches(recent))
+        return recent.index;
+    const auto name_hash = std::hash<std::string_view>{}(name);
+    const auto hash = name_hash ^ (std::hash<uint64_t>{}(receiver) + 0x9e3779b9u +
+                                   (name_hash << 6) + (name_hash >> 2));
+    status_query_cache_->last = hash % status_query_cache_->entries.size();
+    auto& entry = status_query_cache_->entries[status_query_cache_->last];
+    if (matches(entry))
+        return entry.index;
+    const auto index = program.lookup_status(name);
+    entry.receiver = 0;
+    entry.name.assign(name);
+    entry.index = index;
+    entry.epoch = epoch;
+    entry.receiver = receiver;
+    return index;
+}
 
 void ManagedRuntime::service_maintenance_request() {
     if (!maintenance_requested_.exchange(false, std::memory_order_relaxed))
