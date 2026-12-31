@@ -309,6 +309,7 @@ public:
     // Exceptions raised during bytecode execution propagate to the caller.
     int call_method(void* func_identity, lpcvm::DataStack* data_stack,
                     lpcvm::ReturnStack* return_stack, int num_args, bool has_keywords = false) override;
+    int call_create(lpcvm::DataStack* data_stack, lpcvm::ReturnStack* return_stack) override;
 
     std::shared_ptr<ObjectClass> program() const noexcept { return program_; }
     const ObjectClass* program_ptr() const noexcept { return program_.get(); }

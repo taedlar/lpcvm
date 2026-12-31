@@ -1015,41 +1015,46 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     native_package = fabric_->find_object(stack.string_at(base)).lock();
                 else
                     throw std::runtime_error("New requires a package name or object");
-                if (native_package) {
-                    if (oparg > static_cast<uint32_t>(std::numeric_limits<int>::max()))
-                        throw std::length_error("Too many object initializers");
-                    bool saw_keyword = false;
-                    std::set<std::string> keywords;
-                    for (std::size_t i = 0; i < oparg; ++i) {
-                        const auto slot = base + 2 + i * 2;
-                        if (std::holds_alternative<std::monostate>(stack[slot])) {
-                            if (saw_keyword)
-                                throw std::runtime_error("Positional initializer after keyword initializer");
-                        } else {
-                            if (!is_string(stack[slot]))
-                                throw std::runtime_error("Object initializer name must be a string");
-                            saw_keyword = true;
-                            if (!keywords.emplace(stack.string_at(slot)).second)
-                                throw std::runtime_error("Duplicate object initializer");
-                        }
+                if (oparg > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+                    throw std::length_error("Too many object initializers");
+                bool saw_keyword = false;
+                std::size_t keyword_count = 0;
+                std::set<std::string> keywords;
+                for (std::size_t i = 0; i < oparg; ++i) {
+                    const auto slot = base + 2 + i * 2;
+                    if (std::holds_alternative<std::monostate>(stack[slot])) {
+                        if (saw_keyword)
+                            throw std::runtime_error("Positional initializer after keyword initializer");
+                    } else {
+                        if (!is_string(stack[slot]))
+                            throw std::runtime_error("Object initializer name must be a string");
+                        saw_keyword = true;
+                        if (!keywords.emplace(stack.string_at(slot)).second)
+                            throw std::runtime_error("Duplicate object initializer");
+                        ++keyword_count;
                     }
+                }
+
+                ObjectHandle clone_handle;
+                if (native_package) {
                     const auto package_fabric = native_package->retain_fabric();
                     if (!package_fabric)
                         throw std::runtime_error("Package requires a live fabric");
                     const auto identity = package_fabric->make_shared_string(member);
-                    const auto frames = control.size();
+                    lpcvm::DataStack factory_stack;
+                    lpcvm::ReturnStack factory_control;
                     const int count = native_package->clone_prototype(
-                        &*identity, &stack, &control, static_cast<int>(oparg));
+                        &*identity, &factory_stack, &factory_control);
                     if (count == -1)
                         throw std::runtime_error("Package prototype not found: " + member);
-                    if (count != 1 || stack.size() != base + 3 || control.size() != frames)
+                    if (count != 1 || factory_stack.size() != 1 || !factory_control.empty())
                         throw std::runtime_error("Invalid prototype factory stack result");
-                    const auto* handle = std::get_if<ObjectHandle>(&stack.top());
+                    const auto* handle = std::get_if<ObjectHandle>(&factory_stack.top());
                     const auto clone = handle ? handle->lock() : std::nullopt;
                     if (!clone || (*clone)->retain_fabric() != package_fabric || (*clone)->name().empty() ||
                         !(package_fabric->find_object((*clone)->name()) == *handle))
                         throw std::runtime_error("Prototype factory must return a registered object handle");
-                    stack.pop_i(base, 2);
+                    clone_handle = *handle;
                 } else {
                     if (!is_string(stack[base]))
                         throw std::runtime_error("New requires a filesystem package name");
@@ -1070,57 +1075,59 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     if (!source_object || !source_object->program())
                         throw std::runtime_error("Package member is not an LPC blueprint: " + key.generic_string());
 
-                    const auto& names = source_object->program()->variable_names();
-                    std::vector<bool> assigned(names.size(), false);
-                    std::vector<std::pair<std::size_t, SValue>> initializers;
-                    initializers.reserve(oparg);
-                    std::size_t positional = 0;
-                    bool saw_keyword = false;
-                    for (std::size_t i = 0; i < oparg; ++i) {
-                        const auto key_slot = base + 2 + i * 2;
-                        std::size_t index;
-                        if (std::holds_alternative<std::monostate>(stack[key_slot])) {
-                            if (saw_keyword)
-                                throw std::runtime_error("Positional initializer after keyword initializer");
-                            while (positional < names.size() &&
-                                   (!names[positional] || names[positional]->empty()))
-                                ++positional;
-                            if (positional == names.size())
-                                throw std::runtime_error("Too many positional object initializers");
-                            index = positional++;
-                        } else {
-                            saw_keyword = true;
-                            if (!is_string(stack[key_slot]))
-                                throw std::runtime_error("Object initializer name must be a string");
-                            const auto name = stack.string_at(key_slot);
-                            const auto found = std::find_if(names.begin(), names.end(), [&](const auto& candidate) {
-                                return candidate && candidate->view() == name;
-                            });
-                            if (found == names.end() || name.empty())
-                                throw std::runtime_error("Unknown object initializer: " + std::string(name));
-                            index = static_cast<std::size_t>(found - names.begin());
-                        }
-                        if (assigned[index])
-                            throw std::runtime_error("Duplicate object initializer: " + std::string(names[index]->view()));
-                        assigned[index] = true;
-                        initializers.emplace_back(index, source_object->program()->is_status_variable(index)
-                            ? SValue(int32_t{is_truthy(stack[key_slot + 1]) ? 1 : 0})
-                            : container_value(stack, key_slot + 1, fabric_));
-                    }
                     const auto clone = fabric_->clone_object(ObjectHandle(blueprint));
                     const auto cloned = clone.lock();
                     auto* object = cloned ? dynamic_cast<LpcObject*>(&**cloned) : nullptr;
                     if (!object || !object->state() || object->program() != source_object->program())
                         throw std::runtime_error("Fabric failed to clone package blueprint");
-                    for (auto& [index, value] : initializers) {
-                        if (object->program()->is_status_variable(index))
-                            object->set_status_at(object->state()->status_index(index),
-                                                  std::get<int32_t>(value) != 0);
-                        else
-                            (*object->state())[index] = std::move(value);
+                    clone_handle = clone;
+                }
+
+                const auto cloned = clone_handle.lock();
+                if (!cloned)
+                    throw std::runtime_error("Newly constructed object expired");
+                const auto object_fabric = (*cloned)->retain_fabric();
+                if (!object_fabric)
+                    throw std::runtime_error("Newly constructed object requires a live fabric");
+                try {
+                    lpcvm::DataStack create_args;
+                    LpcMappingRef keyword_args;
+                    for (std::size_t i = 0; i < oparg; ++i) {
+                        const auto key_slot = base + 2 + i * 2;
+                        auto value = container_value(stack, key_slot + 1, object_fabric);
+                        if (std::holds_alternative<std::monostate>(stack[key_slot])) {
+                            create_args.push(value);
+                        } else {
+                            if (!keyword_args)
+                                keyword_args = object_fabric->make_container<LpcMappingRef>(keyword_count);
+                            const auto key = object_fabric->make_shared_string(stack.string_at(key_slot));
+                            keyword_args->find_or_insert({key}).value = std::move(value);
+                        }
+                    }
+                    const bool has_keywords = static_cast<bool>(keyword_args);
+                    if (has_keywords)
+                        create_args.push(keyword_args);
+                    if (create_args.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                        throw std::length_error("Too many create arguments");
+                    const auto create_name = object_fabric->make_shared_string("create");
+                    lpcvm::ReturnStack create_control;
+                    const auto create_arg_count = create_args.size();
+                    const int result = (*cloned)->call_method(&*create_name, &create_args,
+                        &create_control, static_cast<int>(create_arg_count), has_keywords);
+                    if (result == -1) {
+                        if (create_args.size() != create_arg_count || !create_control.empty())
+                            throw std::runtime_error("Missing create method modified its call state");
+                        throw std::runtime_error("Cloned object has no public create method");
+                    } else if (result < 0 || result > 1 ||
+                               create_args.size() != static_cast<std::size_t>(result) ||
+                               !create_control.empty()) {
+                        throw std::runtime_error("Invalid create method stack result");
                     }
                     stack.pop_n(2 + static_cast<std::size_t>(oparg) * 2);
-                    stack.push(clone);
+                    stack.push(clone_handle);
+                } catch (...) {
+                    object_fabric->destruct_object(clone_handle);
+                    throw;
                 }
             }
             VM_DISPATCH();

@@ -114,7 +114,8 @@ public:
     void set_source_location(std::size_t bytecode_offset, ConstPool::IndexType source_file, ConstPool::IndexType func_name, int lineno, int column);
     std::optional<SourceLocation> lookup_source_location(const uint8_t* pc) const;
 
-    bool lookup_method (const std::string_view name, lpcvm::Execution* entry) const;
+    bool lookup_method (const std::string_view name, lpcvm::Execution* entry,
+                        bool static_lookup = false) const;
     const VirtualTable::Binding& get_method(std::size_t index) const;
     // Static lookup admits this class's private methods and private direct edges.
     // Parent lookup always uses only the parent's public interface.
