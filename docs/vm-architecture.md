@@ -160,6 +160,13 @@ It resolves the callee's binding, saves the caller's execution state, establishe
 callee's frame, and switches to its bytecode range. Calls are dispatched by the
 VM loop rather than by recursively invoking the C++ executor.
 
+Static inherited-call bindings index a retained inheritance-path record containing
+the defining program and cumulative state offset. Calls on the same path share
+that record; repeated paths to the same program remain distinct. Direct edges
+continue to govern dynamic lookup and inheritance traversal. Cycle validation
+also includes retained paths, since they keep their target programs alive even
+after an ancestor changes.
+
 Each method binding records its local mount descriptor count. `F_CALL` appends
 that many empty descriptors to the execution-owned mount stack and sets `mnt0_`
 to the callee's base. `F_RETURN`, including implicit return, truncates this stack

@@ -1360,6 +1360,17 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             if (!prog_)
                 throw std::runtime_error("Function call requires a program");
             auto binding = prog_->get_method(func_index);
+            const auto* callee_program = prog_;
+            std::size_t variable_base = 0;
+            if (binding.inheriting != -1) {
+                if (binding.inheriting < 0)
+                    throw std::runtime_error("Invalid inheritance path");
+                const auto& path = prog_->get_inheritance_path(static_cast<std::size_t>(binding.inheriting));
+                if (!path.parent || path.variable_base < 0)
+                    throw std::runtime_error("Inheritance has not been resolved");
+                variable_base = static_cast<std::size_t>(path.variable_base);
+                callee_program = path.parent.get();
+            }
             const auto mount_base = mounts.size();
             if (binding.num_mounts > mounts.max_size() - mount_base)
                 throw std::length_error("Mount stack size out of range");
@@ -1369,9 +1380,8 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             using_base = using_contexts.size();
             mnt0_ = mount_base;
             fp = stack.size() - oparg + 1; // set the frame pointer for the new function call (fp -> first argument)
-            var0_ += binding.variable_base;
-            if (binding.program)
-                prog_ = binding.program;
+            var0_ += variable_base;
+            prog_ = callee_program;
             pc = start_ = prog_->bytecode() + binding.bytecode_offset;
             end_ = start_ + binding.bytecode_length;
             VM_DISPATCH_ENTRY();

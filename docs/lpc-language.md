@@ -292,7 +292,8 @@ relative to function definitions does not affect this search. Unreferenced expor
 are not imported and do not cause duplicate-name errors.
 Function-local aliased mounts may use dynamic path expressions. Their current
 binding stores the resource name, and direct `Alias::method()` calls look up
-the native module when called. `using(Alias)` resolves module aliases on entry and holds a strong reference
+the native module when called. A function may require at most 65,535 lexical
+mount slots at once. `using(Alias)` resolves module aliases on entry and holds a strong reference
 until the context exits. An unresolved path ending in `/` instead selects a
 package name.
 Unprefixed `::method()` calls in that context dispatch only through the held
@@ -399,6 +400,8 @@ even if several requests select the same actual blueprint. An alias names its
 declaration's slot, not the requested or selected blueprint identity. Aliases
 are lexical to the declaring blueprint and are not inherited as names.
 Inherited method bodies retain their original alias bindings.
+The compiler accepts at most 32,768 direct inheritance declarations and rejects
+static calls whose retained inheritance-path index exceeds 32,767.
 
 Cyclic inheritance is rejected using the actual blueprint identities selected
 after policy inspection along each ancestry path. Repeated siblings and diamonds
@@ -501,9 +504,9 @@ the implementation and its inheritance path.
 The implementation searches each blueprint's local virtual-table names using
 `ObjectClass::resolve_method()`. Compile-time binding enables lexical access at
 the starting blueprint; recursive parent searches always use public access.
-Static bindings retain the implementation program and the selected path's
-relative state offset. Public runtime lookup uses the same traversal and
-returns the corresponding program and state offset.
+Static bindings refer to a retained path record containing the implementation
+program and the selected path's relative state offset. Public runtime lookup
+uses the same traversal and returns the corresponding program and state offset.
 
 Static calls retain the binding established when their defining blueprint was
 compiled; inheriting that blueprint does not rebind its method bodies. `self`

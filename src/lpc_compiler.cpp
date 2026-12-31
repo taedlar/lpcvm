@@ -12,6 +12,7 @@
 #include "object_class.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 
 struct LpcCompiler::internal_s {
@@ -252,6 +253,12 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
 
     std::shared_ptr<ObjectClass> prog; // the object representing the compiled program
     try {
+        const auto num_inherits = std::count_if(prog_node.defs.begin(), prog_node.defs.end(),
+            [](const auto& def) { return std::holds_alternative<AST::Inheritance>(def.node); });
+        if (static_cast<std::size_t>(num_inherits) >
+            static_cast<std::size_t>(
+                std::numeric_limits<decltype(VirtualTable::Binding::inheriting)>::max()) + 1)
+            throw std::length_error("Too many direct inheritances");
         std::size_t num_global_vars = 0;
         std::size_t num_functions = 0;
         for (const auto& [key, entry] : globals_->symbols()) {
@@ -275,7 +282,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
         for(auto& elt: prog_node.defs) {
             std::visit (overloaded {
                 [&](AST::Inheritance& inh) {
-                    if (inh.inheriting_slot != prog->inherits_.size())
+                    if (inh.inheriting_slot != prog->num_inherits())
                         throw std::runtime_error("Inheritance slot out of order");
                     const auto* resource = std::get_if<AST::ResourceDecl>(&inh.res_decl->node);
                     std::string path;
@@ -411,10 +418,12 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                        entry && !entry->signature.b.is_function) {
                 throw std::runtime_error("Expected a method: " + name);
             }
-            VirtualTable::Binding binding;
-            if (!prog->resolve_method(name, binding, true, slot))
+            ObjectClass::ResolvedMethod result;
+            std::vector<std::size_t> path;
+            if (!prog->resolve_method(name, result, true, slot, &path))
                 throw std::runtime_error("Method not found: " + (alias.empty() ? name : alias + "." + name));
-            prog->virtual_table_->bind(index, binding);
+            result.binding.set_inheriting(prog->register_inheritance_path(path));
+            prog->virtual_table_->bind(index, result.binding);
         }
         // A private local declaration cannot hide any inherited public interface,
         // even if another parent would win the ordinary precedence search.
@@ -429,8 +438,8 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
             if (!entry->signature.b.is_function || entry->signature.b.is_public)
                 continue;
             for (std::size_t slot = 0; slot < prog->num_inherits(); ++slot) {
-                VirtualTable::Binding binding;
-                if (prog->resolve_method(name, binding, false, slot))
+                ObjectClass::ResolvedMethod result;
+                if (prog->resolve_method(name, result, false, slot))
                     throw std::runtime_error("Private method hides inherited public method: " + name);
             }
         }
@@ -464,7 +473,9 @@ void LpcCompiler::FunctionBuilder::build(const AST::FunctionDef& func_def) {
 
     VirtualTable::Binding func_binding;
     func_binding.signature = func_decl.entry->signature;
-    func_binding.num_mounts = func_def.num_mounts;
+    if (func_def.num_mounts > std::numeric_limits<decltype(func_binding.num_mounts)>::max())
+        throw std::length_error("Too many function-local mounts");
+    func_binding.num_mounts = static_cast<decltype(func_binding.num_mounts)>(func_def.num_mounts);
     func_binding.signature.b.num_formal_params = num_formal_params;
     func_binding.inheriting = -1; // local implementation
     func_binding.bytecode_offset = codegen_.position(); // entry point of the function's bytecode
