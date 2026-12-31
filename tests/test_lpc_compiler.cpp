@@ -10,6 +10,7 @@
 #include "vm_opcodes.hpp"
 #include "fabric.hpp"
 #include <gtest/gtest.h>
+#include <limits>
 
 static int64_t numeric_value(const SValue& value) {
     return std::visit([](const auto& item) -> int64_t {
@@ -18,6 +19,74 @@ static int64_t numeric_value(const SValue& value) {
         ADD_FAILURE() << "Expected an integer";
         return -1;
     }, value);
+}
+
+TEST(LpcCompilerTest, FunctionMountCountFitsBinding) {
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse("void f() {}"));
+    ASSERT_NE(compiler.generate_code(), nullptr);
+    auto entry = compiler.get_globals()->lookup("f");
+    ASSERT_TRUE(entry);
+    AST::FunctionDef function{
+        std::make_unique<ASTNode>(AST::FunctionDecl{
+            entry, std::make_unique<ASTNode>(AST::ParameterList{})}),
+        std::make_unique<ASTNode>(AST::Block{
+            0, std::make_unique<ASTNode>(AST::List{})}),
+        std::numeric_limits<uint16_t>::max()
+    };
+    VirtualTable table(compiler.get_consts()->freeze(), 1);
+    std::vector<uint8_t> bytecode;
+    lpcvm::Bytecode codegen(bytecode);
+    LpcCompiler::FunctionBuilder builder(compiler, codegen, table);
+    ASSERT_NO_THROW(builder.build(function));
+    EXPECT_EQ(table[0].num_mounts, std::numeric_limits<uint16_t>::max());
+    ++function.num_mounts;
+    EXPECT_THROW(builder.build(function), std::length_error);
+}
+
+TEST(LpcCompilerTest, RejectsTooManyFunctionMounts) {
+    std::string source = "void f() { mount (";
+    for (uint32_t i = 0; i <= std::numeric_limits<uint16_t>::max(); ++i) {
+        if (i)
+            source += ',';
+        source += "\"local\" => M" + std::to_string(i);
+    }
+    source += "); }";
+    LpcCompiler compiler;
+    ASSERT_TRUE(compiler.parse(source));
+    EXPECT_EQ(compiler.generate_code(), nullptr);
+    ASSERT_FALSE(compiler.messages().empty());
+    EXPECT_NE(compiler.messages().back().text.find("Too many function-local mounts"), std::string::npos);
+}
+
+TEST(LpcCompilerTest, InheritancePathFitsBinding) {
+    VirtualTable::Binding binding{};
+    binding.set_inheriting(-1);
+    EXPECT_EQ(binding.inheriting, -1);
+    binding.set_inheriting(std::numeric_limits<int16_t>::max());
+    EXPECT_EQ(binding.inheriting, std::numeric_limits<int16_t>::max());
+    EXPECT_THROW(binding.set_inheriting(int32_t{std::numeric_limits<int16_t>::max()} + 1),
+                 std::length_error);
+    EXPECT_THROW(binding.set_inheriting(65535), std::length_error);
+    EXPECT_THROW(binding.set_inheriting(65536), std::length_error);
+    EXPECT_EQ(binding.inheriting, std::numeric_limits<int16_t>::max());
+    EXPECT_THROW(binding.set_inheriting(-2), std::length_error);
+}
+
+TEST(LpcCompilerTest, RejectsTooManyDirectInheritances) {
+    std::string source;
+    for (int32_t i = 0; i <= std::numeric_limits<int16_t>::max(); ++i)
+        source += "inherit \"base\";\n";
+    for (const auto* expected : {"Inheritance blueprint not found", "Too many direct inheritances"}) {
+        SCOPED_TRACE(expected);
+        LpcCompiler compiler;
+        compiler.use_fabric(std::make_shared<ManagedRuntime>());
+        ASSERT_TRUE(compiler.parse(source));
+        EXPECT_EQ(compiler.generate_code(), nullptr);
+        ASSERT_FALSE(compiler.messages().empty());
+        EXPECT_NE(compiler.messages().back().text.find(expected), std::string::npos);
+        source += "inherit \"base\";\n";
+    }
 }
 
 TEST(CodeGeneratorTest, ArgumentWidthBoundaries) {
@@ -732,6 +801,101 @@ TEST_F(InheritanceTest, RepeatedAndDiamondPathsKeepIndependentState) {
         if (program->num_variables_inheriting() == 5)
             EXPECT_EQ(call("D", "read"), 10);
     }
+}
+
+TEST_F(InheritanceTest, StaticBindingsSharePathsButKeepDistinctDiamondBranches) {
+    auto ancestor = compile("A", "int f() { return 1; } int g() { return 2; }");
+    ASSERT_TRUE(ancestor);
+    ASSERT_TRUE(compile("B", "inherit \"A\";"));
+    ASSERT_TRUE(compile("C", "inherit \"A\";"));
+    auto program = compile("D", R"(
+        inherit "B" => Left;
+        inherit "C" => Right;
+        int left() { return Left.f() + Left.g(); }
+        int right() { return Right.f(); }
+    )");
+    ASSERT_TRUE(program);
+    ASSERT_EQ(program->num_inherits(), 2u);
+    const auto left = program->get_method(2).inheriting;
+    const auto left_again = program->get_method(3).inheriting;
+    const auto right = program->get_method(4).inheriting;
+    ASSERT_GE(left, 0);
+    ASSERT_GE(right, 0);
+    EXPECT_EQ(left, left_again);
+    EXPECT_NE(left, right);
+    EXPECT_EQ(program->get_inheritance_path(left).parent, ancestor);
+    EXPECT_EQ(program->get_inheritance_path(right).parent, ancestor);
+    EXPECT_EQ(program->get_inheritance_path(left).variable_base, 0);
+    EXPECT_EQ(program->get_inheritance_path(right).variable_base, 0);
+    EXPECT_EQ(call("D", "left"), 3);
+    EXPECT_EQ(call("D", "right"), 1);
+    auto top = compile("Top", "inherit \"D\" => Parent; int deep() { return Parent.f(); }");
+    ASSERT_TRUE(top);
+    const auto deep = top->get_method(1).inheriting;
+    ASSERT_GE(deep, 0);
+    EXPECT_EQ(top->get_inheritance_path(deep).parent, ancestor);
+    EXPECT_EQ(call("Top", "deep"), 1);
+}
+
+TEST_F(InheritanceTest, PathBindingsSurviveCopiesAndLaterDirectInheritance) {
+    auto ancestor = compile("A", R"(
+        public status enabled = 1;
+        int f() { return enabled; }
+        int g() { return enabled + 1; }
+    )");
+    ASSERT_TRUE(ancestor);
+    auto middle = compile("B", "int padding; inherit \"A\";");
+    ASSERT_TRUE(middle);
+    auto program = compile("D", R"(
+        public status own = 1;
+        inherit "B" => Parent;
+        int bound() { return Parent.f() + Parent.g(); }
+        int dynamic() { return self->f(); }
+    )");
+    ASSERT_TRUE(program);
+    ASSERT_EQ(program->num_inherits(), 1u);
+    const auto path = program->get_method(3).inheriting;
+    ASSERT_GE(path, 0);
+    EXPECT_EQ(program->get_method(4).inheriting, path);
+    EXPECT_EQ(program->get_inheritance_path(path).parent, ancestor);
+    EXPECT_EQ(program->get_inheritance_path(path).variable_base, 2);
+    EXPECT_EQ(call("D", "bound"), 3);
+
+    auto copy = std::make_shared<ObjectClass>(*program);
+    auto added = compile("X", "int f() { return 9; }");
+    ASSERT_TRUE(added);
+    program->inherit_from(added);
+    ASSERT_EQ(program->num_inherits(), 2u);
+    EXPECT_EQ(program->get_inherit(0).parent, middle);
+    EXPECT_EQ(program->get_inherit(1).parent, added);
+    EXPECT_EQ(program->num_variables_inheriting(), 3u);
+    EXPECT_EQ(program->state_layout()->num_statuses, 2u);
+    EXPECT_EQ(program->lookup_status("enabled"), 2u);
+    ObjectClass::ResolvedMethod selected;
+    ASSERT_TRUE(program->resolve_method("f", selected, true, 1));
+    EXPECT_EQ(selected.program, added.get());
+    EXPECT_THROW(added->inherit_from(program), std::runtime_error);
+    EXPECT_EQ(call("D", "bound"), 3);
+    EXPECT_EQ(call("D", "dynamic"), 9);
+
+    ASSERT_EQ(copy->num_inherits(), 1u);
+    LpcObject::create(fabric, "Copy", copy);
+    EXPECT_EQ(call("Copy", "bound"), 3);
+    EXPECT_EQ(call("Copy", "dynamic"), 1);
+    middle->inherit_from(added);
+    EXPECT_EQ(call("Copy", "bound"), 3);
+    EXPECT_EQ(call("Copy", "dynamic"), 9);
+}
+
+TEST_F(InheritanceTest, RetainedPathsPreventOwnershipCyclesAfterAncestorReplacement) {
+    auto ancestor = compile("A", "int f() { return 4; }");
+    auto middle = compile("B", "inherit \"A\";");
+    auto child = compile("D", "inherit \"B\"; int run() { return f(); }");
+    ASSERT_TRUE(ancestor && middle && child);
+
+    *middle = ObjectClass();
+    EXPECT_EQ(call("D", "run"), 4);
+    EXPECT_THROW(ancestor->inherit_from(child), std::runtime_error);
 }
 
 TEST_F(InheritanceTest, UsingAliasesSelectStateAndRestoreNestedContexts) {

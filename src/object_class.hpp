@@ -117,23 +117,35 @@ public:
     bool lookup_method (const std::string_view name, lpcvm::Execution* entry,
                         bool static_lookup = false) const;
     const VirtualTable::Binding& get_method(std::size_t index) const;
+    struct ResolvedMethod {
+        VirtualTable::Binding binding;
+        const ObjectClass* program = nullptr;
+        int32_t variable_base = 0;
+    };
     // Static lookup admits this class's private methods and private direct edges.
     // Parent lookup always uses only the parent's public interface.
-    bool resolve_method(std::string_view name, VirtualTable::Binding& binding,
-                        bool static_lookup = false, std::optional<std::size_t> slot = {}) const;
+    bool resolve_method(std::string_view name, ResolvedMethod& result,
+                        bool static_lookup = false, std::optional<std::size_t> slot = {},
+                        std::vector<std::size_t>* path = nullptr) const;
 
     struct Inheritance {
         std::shared_ptr<ObjectClass> parent;
         SymbolSignature signature{};
         int32_t variable_base = -1; // negative means unset until state layout
+        int32_t path_parent = -1; // -1 for a direct edge, otherwise the preceding path
+        uint32_t path_edge = 0; // direct edge index in the preceding path's class
+        bool is_direct() const { return path_parent == -1; }
     };
-    std::size_t num_inherits() const { return inherits_.size(); }
-    const Inheritance& get_inherit(std::size_t index) const { return inherits_.at(index); }
+    std::size_t num_inherits() const;
+    const Inheritance& get_inherit(std::size_t index) const;
+    const Inheritance& get_inheritance_path(std::size_t index) const { return inherits_.at(index); }
     void inherit_from(std::shared_ptr<ObjectClass> parent);
     void inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature);
 
 private:
     friend class LpcCompiler;
+    std::size_t direct_inherit_index(std::size_t index) const;
+    int32_t register_inheritance_path(const std::vector<std::size_t>& path);
     struct Identity {
         Identity();
         Identity(const Identity&);

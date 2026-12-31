@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 #include "symbol_table.hpp"
@@ -35,15 +37,19 @@ public:
      */
     struct binding_s {
         SymbolSignature signature;
-        int32_t inheriting;
+        uint16_t num_mounts{0}; // peak number of lexical mount descriptors per call
+        int16_t inheriting; // inheritance path index, or -1 for the local class
         union {
             int32_t bytecode_offset;
             uint32_t status_index;
         };
         uint32_t bytecode_length;
-        uint32_t num_mounts{0}; // peak number of lexical mount descriptors per call
-        const ObjectClass* program{nullptr}; // implementation, retained by the inheritance graph
-        int32_t variable_base{0}; // relative state offset from the binding's owning class
+
+        void set_inheriting(int32_t path) {
+            if (path < -1 || path > std::numeric_limits<decltype(inheriting)>::max())
+                throw std::length_error("Too many inheritance paths");
+            inheriting = static_cast<decltype(inheriting)>(path);
+        }
     };
 
     using Binding = binding_s;

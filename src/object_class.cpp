@@ -137,7 +137,7 @@ std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) con
         return status.signature.b.is_public ? std::optional<std::size_t>(status.status_index) : std::nullopt;
     for (std::size_t i = inherits_.size(); i > 0; --i) {
         const auto& edge = inherits_[i - 1];
-        if (!edge.signature.b.is_public)
+        if (!edge.is_direct() || !edge.signature.b.is_public)
             continue;
         if (!edge.parent || edge.variable_base < 0)
             throw std::runtime_error("Inheritance has not been resolved");
@@ -175,6 +175,8 @@ std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
             if (layout->slots[base + i] == ObjectStateLayout::unassigned)
                 layout->slots[base + i] = static_cast<uint32_t>(layout->num_values++);
         for (const auto& edge : program.inherits_) {
+            if (!edge.is_direct())
+                continue;
             if (!edge.parent || edge.variable_base < 0)
                 throw std::runtime_error("Inheritance has not been resolved");
             self(self, *edge.parent, base + static_cast<std::size_t>(edge.variable_base));
@@ -191,6 +193,8 @@ std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
 std::size_t ObjectClass::num_variables_inheriting() const {
     std::size_t total = num_variables_;
     for (const auto& inheritance : inherits_) {
+        if (!inheritance.is_direct())
+            continue;
         if (!inheritance.parent)
             throw std::runtime_error("Inheritance parent has not been resolved");
         const auto count = inheritance.parent->num_variables_inheriting();
@@ -199,6 +203,26 @@ std::size_t ObjectClass::num_variables_inheriting() const {
         total += count;
     }
     return total;
+}
+
+std::size_t ObjectClass::num_inherits() const {
+    return std::count_if(inherits_.begin(), inherits_.end(),
+                         [](const auto& edge) { return edge.is_direct(); });
+}
+
+std::size_t ObjectClass::direct_inherit_index(std::size_t index) const {
+    for (std::size_t i = 0; i < inherits_.size(); ++i) {
+        if (inherits_[i].is_direct()) {
+            if (index == 0)
+                return i;
+            --index;
+        }
+    }
+    throw std::out_of_range("Direct inheritance index out of range");
+}
+
+const ObjectClass::Inheritance& ObjectClass::get_inherit(std::size_t index) const {
+    return inherits_.at(direct_inherit_index(index));
 }
 
 void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent) {
@@ -214,6 +238,7 @@ void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignat
     std::function<void(const ObjectClass*)> validate = [&](const ObjectClass* program) {
         if (!ancestry.insert(program).second)
             throw std::runtime_error("Cyclic inheritance");
+        // Cached paths retain their targets even if an ancestor later changes.
         for (const auto& edge : program->inherits_) {
             if (!edge.parent)
                 throw std::runtime_error("Inheritance parent has not been resolved");
@@ -226,6 +251,8 @@ void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignat
     const auto count = parent->num_variables_inheriting();
     if (base > INT32_MAX || count > INT32_MAX - base)
         throw std::length_error("Inherited state exceeds int32_t offsets");
+    if (inherits_.size() > INT32_MAX)
+        throw std::length_error("Too many inheritance paths");
     Inheritance inheritance;
     inheritance.signature = signature;
     inheritance.variable_base = static_cast<int32_t>(base);
@@ -234,29 +261,75 @@ void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignat
     inherits_.push_back(std::move(inheritance));
 }
 
-bool ObjectClass::resolve_method(std::string_view name, VirtualTable::Binding& binding,
-                                 bool static_lookup, std::optional<std::size_t> slot) const {
-    if (!slot && virtual_table_ && virtual_table_->lookup(name, binding, static_lookup)) {
-        binding.program = this;
-        binding.variable_base = 0;
+int32_t ObjectClass::register_inheritance_path(const std::vector<std::size_t>& path) {
+    if (path.empty())
+        return -1;
+    auto it = path.rbegin();
+    auto index = *it;
+    if (index >= inherits_.size() || !inherits_[index].is_direct())
+        throw std::runtime_error("Invalid direct inheritance path");
+    while (++it != path.rend()) {
+        const auto& prefix = inherits_.at(index);
+        if (!prefix.parent || prefix.variable_base < 0)
+            throw std::runtime_error("Inheritance has not been resolved");
+        const auto& edge = prefix.parent->inherits_.at(*it);
+        if (!edge.is_direct() || !edge.parent || edge.variable_base < 0)
+            throw std::runtime_error("Invalid inherited path");
+        if (prefix.variable_base > INT32_MAX - edge.variable_base)
+            throw std::length_error("Inherited state exceeds int32_t offsets");
+        const auto base = prefix.variable_base + edge.variable_base;
+        const auto found = std::find_if(inherits_.begin(), inherits_.end(), [&](const auto& candidate) {
+            return candidate.path_parent == static_cast<int32_t>(index) &&
+                candidate.path_edge == *it && candidate.parent == edge.parent &&
+                candidate.variable_base == base;
+        });
+        if (found != inherits_.end()) {
+            index = static_cast<std::size_t>(found - inherits_.begin());
+            continue;
+        }
+        if (inherits_.size() > INT32_MAX)
+            throw std::length_error("Too many inheritance paths");
+        Inheritance inherited;
+        inherited.parent = edge.parent;
+        inherited.signature = edge.signature;
+        inherited.variable_base = base;
+        inherited.path_parent = static_cast<int32_t>(index);
+        if (*it > UINT32_MAX)
+            throw std::length_error("Inheritance edge index exceeds uint32_t");
+        inherited.path_edge = static_cast<uint32_t>(*it);
+        index = inherits_.size();
+        inherits_.push_back(std::move(inherited));
+    }
+    return static_cast<int32_t>(index);
+}
+
+bool ObjectClass::resolve_method(std::string_view name, ResolvedMethod& result,
+                                 bool static_lookup, std::optional<std::size_t> slot,
+                                 std::vector<std::size_t>* path) const {
+    if (!slot && virtual_table_ && virtual_table_->lookup(name, result.binding, static_lookup)) {
+        result.program = this;
+        result.variable_base = 0;
         return true;
     }
     const auto search_parent = [&](std::size_t index) {
         const auto& edge = inherits_.at(index);
+        if (!edge.is_direct())
+            return false;
         if (!static_lookup && !edge.signature.b.is_public)
             return false;
         if (!edge.parent || edge.variable_base < 0)
             throw std::runtime_error("Inheritance has not been resolved");
-        if (!edge.parent->resolve_method(name, binding))
+        if (!edge.parent->resolve_method(name, result, false, {}, path))
             return false;
-        if (binding.variable_base > INT32_MAX - edge.variable_base)
+        if (result.variable_base > INT32_MAX - edge.variable_base)
             throw std::length_error("Inherited state exceeds int32_t offsets");
-        binding.variable_base += edge.variable_base;
-        binding.inheriting = static_cast<int32_t>(index);
+        result.variable_base += edge.variable_base;
+        if (path)
+            path->push_back(index);
         return true;
     };
     if (slot)
-        return search_parent(*slot);
+        return search_parent(direct_inherit_index(*slot));
     for (std::size_t i = inherits_.size(); i > 0; --i)
         if (search_parent(i - 1))
             return true;
@@ -265,14 +338,14 @@ bool ObjectClass::resolve_method(std::string_view name, VirtualTable::Binding& b
 
 bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* entry,
                                 bool static_lookup) const {
-    VirtualTable::Binding out_binding;
-    if (resolve_method(name, out_binding, static_lookup)) {
+    ResolvedMethod result;
+    if (resolve_method(name, result, static_lookup)) {
         if (entry) {
-            entry->start_ = out_binding.program->bytecode() + out_binding.bytecode_offset;
-            entry->end_ = entry->start_ + out_binding.bytecode_length;
-            entry->prog_ = out_binding.program;
-            entry->num_mounts_ = out_binding.num_mounts;
-            entry->var0_ = out_binding.variable_base;
+            entry->start_ = result.program->bytecode() + result.binding.bytecode_offset;
+            entry->end_ = entry->start_ + result.binding.bytecode_length;
+            entry->prog_ = result.program;
+            entry->num_mounts_ = result.binding.num_mounts;
+            entry->var0_ = result.variable_base;
         }
         return true;
     }
