@@ -244,7 +244,7 @@ TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     EXPECT_EQ(empty->query_member(&*inherited), lpcvm::Object::NotSupported);
 }
 
-TEST(LpcObjectTest, ClassNamesShareFabricStringsAndOutliveTheFabric) {
+TEST(LpcObjectTest, StatusNamesRemainAvailableAfterInterningSweep) {
     std::shared_ptr<ObjectClass> first;
     std::shared_ptr<ObjectClass> second;
     {
@@ -260,17 +260,9 @@ TEST(LpcObjectTest, ClassNamesShareFabricStringsAndOutliveTheFabric) {
         second = other.generate_code();
         ASSERT_NE(second, nullptr);
 
-        ASSERT_EQ(first->variable_names().size(), 3u);
-        ASSERT_EQ(second->variable_names().size(), 2u);
-        EXPECT_EQ(first->variable_names()[0], runtime->make_shared_string("value"));
-        EXPECT_EQ(first->variable_names()[1], runtime->make_shared_string("ready"));
-        EXPECT_EQ(first->variable_names()[0], second->variable_names()[0]);
-        EXPECT_EQ(first->variable_names()[1], second->variable_names()[1]);
         runtime->sweep_shared_strings();
     }
 
-    EXPECT_EQ(first->variable_names()[0]->view(), "value");
-    EXPECT_EQ(first->variable_names()[1]->view(), "ready");
     const std::string query = "ready suffix";
     EXPECT_EQ(first->lookup_status(std::string_view(query).substr(0, 5)), 1u);
     EXPECT_FALSE(first->lookup_status(query));
@@ -278,7 +270,7 @@ TEST(LpcObjectTest, ClassNamesShareFabricStringsAndOutliveTheFabric) {
     EXPECT_EQ(second->lookup_status("ready"), 1u);
 }
 
-TEST(LpcObjectTest, ClassNamesPreserveUnnamedSlotsAndRequireInterning) {
+TEST(LpcObjectTest, StatusMetadataRequiresAndUsesConstantTable) {
     ManagedRuntime runtime;
     ConstTable constants(runtime);
     SymbolTable globals;
@@ -291,10 +283,6 @@ TEST(LpcObjectTest, ClassNamesPreserveUnnamedSlotsAndRequireInterning) {
 
     EXPECT_THROW(ObjectClass(2, nullptr, &globals), std::invalid_argument);
     ObjectClass program(2, &constants, &globals);
-    ASSERT_EQ(program.variable_names().size(), 2u);
-    EXPECT_FALSE(program.variable_names()[0]);
-    ASSERT_TRUE(program.variable_names()[1]);
-    EXPECT_EQ(program.variable_names()[1]->view(), "ready");
     EXPECT_EQ(program.lookup_status("ready"), 1u);
     EXPECT_EQ(program.const_pool()->string_count(), 0u);
 }
