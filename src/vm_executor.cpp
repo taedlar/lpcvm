@@ -1220,7 +1220,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     Execution callee(target->retain_fabric());
                     if (!callee.fabric_)
                         throw std::runtime_error("Remote call requires a live fabric");
-                    if (!target->program()->lookup_method(method_name, &callee))
+                    if (!callee.fabric_->lookup_lpc_method(target->program(), method_name, callee))
                         throw std::runtime_error("Remote method not found: " + std::string(method_name));
                     callee.obj_ref_ = resource;
                     callee.self_ = target->state();
@@ -1317,7 +1317,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     Execution callee(target->retain_fabric());
                     if (!callee.fabric_)
                         throw std::runtime_error("Remote call requires a live fabric");
-                    if (!target->program()->lookup_method((*name)->view(), &callee))
+                    if (!callee.fabric_->lookup_lpc_method(target->program(), (*name)->view(), callee))
                         throw std::runtime_error("Remote method not found: " + std::string((*name)->view()));
                     callee.obj_ref_ = std::move(object);
                     callee.self_ = target->state();

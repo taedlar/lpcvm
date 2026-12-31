@@ -65,6 +65,7 @@ public:
         VirtualTable::Binding binding;
         const ObjectClass* program = nullptr;
         int32_t variable_base = 0;
+        void bind(lpcvm::Execution& entry) const;
     };
     // Static lookup admits this class's private methods and private direct edges.
     // Parent lookup always uses only the parent's public interface.

@@ -6,6 +6,17 @@
 #include <algorithm>
 #include <array>
 
+namespace {
+constexpr std::size_t query_cache_capacity = 64;
+
+std::size_t query_cache_slot(std::string_view name, uint64_t receiver) {
+    const auto name_hash = std::hash<std::string_view>{}(name);
+    const auto hash = name_hash ^ (std::hash<uint64_t>{}(receiver) + 0x9e3779b9u +
+                                   (name_hash << 6) + (name_hash >> 2));
+    return hash % query_cache_capacity;
+}
+}
+
 struct ManagedRuntime::StatusQueryCache {
     struct Entry {
         uint64_t receiver = 0;
@@ -13,7 +24,22 @@ struct ManagedRuntime::StatusQueryCache {
         std::string name;
         std::optional<std::size_t> index;
     };
-    std::array<Entry, 64> entries;
+    std::array<Entry, query_cache_capacity> entries;
+    std::size_t last = 0;
+};
+
+struct ManagedRuntime::MethodQueryCache {
+    struct Entry {
+        uint64_t receiver = 0;
+        uint64_t epoch = 0;
+        std::string name;
+        std::weak_ptr<ObjectClass> program;
+        VirtualTable::Binding binding{};
+        int32_t variable_base = 0;
+        bool found = false;
+        bool local = false;
+    };
+    std::array<Entry, query_cache_capacity> entries;
     std::size_t last = 0;
 };
 
@@ -23,7 +49,7 @@ std::optional<std::size_t> ManagedRuntime::lookup_lpc_status(const ObjectClass& 
                                                              std::string_view name) {
     const auto receiver = program.identity();
     const auto epoch = ObjectClass::layout_epoch();
-    std::lock_guard lock(status_query_mutex_);
+    std::lock_guard lock(query_cache_mutex_);
     if (!status_query_cache_)
         status_query_cache_ = std::make_unique<StatusQueryCache>();
     const auto matches = [&](const StatusQueryCache::Entry& entry) {
@@ -31,10 +57,7 @@ std::optional<std::size_t> ManagedRuntime::lookup_lpc_status(const ObjectClass& 
     };
     if (const auto& recent = status_query_cache_->entries[status_query_cache_->last]; matches(recent))
         return recent.index;
-    const auto name_hash = std::hash<std::string_view>{}(name);
-    const auto hash = name_hash ^ (std::hash<uint64_t>{}(receiver) + 0x9e3779b9u +
-                                   (name_hash << 6) + (name_hash >> 2));
-    status_query_cache_->last = hash % status_query_cache_->entries.size();
+    status_query_cache_->last = query_cache_slot(name, receiver);
     auto& entry = status_query_cache_->entries[status_query_cache_->last];
     if (matches(entry))
         return entry.index;
@@ -45,6 +68,59 @@ std::optional<std::size_t> ManagedRuntime::lookup_lpc_status(const ObjectClass& 
     entry.epoch = epoch;
     entry.receiver = receiver;
     return index;
+}
+
+bool ManagedRuntime::lookup_lpc_method(const std::shared_ptr<ObjectClass>& program,
+                                       std::string_view name, lpcvm::Execution& execution) {
+    if (!program)
+        throw std::invalid_argument("Method lookup requires a program");
+    const auto receiver = program->identity();
+    const auto epoch = ObjectClass::layout_epoch();
+    std::lock_guard lock(query_cache_mutex_);
+    if (!method_query_cache_)
+        method_query_cache_ = std::make_unique<MethodQueryCache>();
+    const auto cached = [&](const MethodQueryCache::Entry& entry) -> std::optional<bool> {
+        if (entry.receiver != receiver || entry.epoch != epoch || entry.name != name)
+            return std::nullopt;
+        if (!entry.found)
+            return false;
+        const auto owner = entry.local ? program : entry.program.lock();
+        if (!owner)
+            return std::nullopt;
+        ObjectClass::ResolvedMethod{entry.binding, owner.get(), entry.variable_base}.bind(execution);
+        return true;
+    };
+    if (const auto hit = cached(method_query_cache_->entries[method_query_cache_->last]))
+        return *hit;
+    method_query_cache_->last = query_cache_slot(name, receiver);
+    auto& entry = method_query_cache_->entries[method_query_cache_->last];
+    if (const auto hit = cached(entry))
+        return *hit;
+
+    ObjectClass::ResolvedMethod result;
+    std::vector<std::size_t> path;
+    const bool found = program->resolve_method(name, result, false, {}, &path);
+    auto owner = program;
+    if (found) {
+        for (auto it = path.rbegin(); it != path.rend(); ++it)
+            owner = owner->get_inheritance_path(*it).parent;
+        if (!owner || owner.get() != result.program)
+            throw std::runtime_error("Invalid resolved method path");
+    }
+    entry.receiver = 0;
+    entry.name.assign(name);
+    entry.found = found;
+    entry.local = found && owner == program;
+    entry.program = found && !entry.local ? owner : std::shared_ptr<ObjectClass>{};
+    if (found) {
+        entry.binding = result.binding;
+        entry.variable_base = result.variable_base;
+    }
+    entry.epoch = epoch;
+    entry.receiver = receiver;
+    if (found)
+        result.bind(execution);
+    return found;
 }
 
 void ManagedRuntime::service_maintenance_request() {

@@ -1386,6 +1386,38 @@ TEST_F(NativeCallTest, CallsLpcModulesWithStateKeywordsAndUsing) {
     EXPECT_EQ(std::get<int64_t>(stack.top()), 12);
 }
 
+TEST_F(NativeCallTest, CachedLpcModuleCallsFollowRegistrationReplacement) {
+    auto compile = [&](const char* source) {
+        LpcCompiler compiler;
+        compiler.use_fabric(fabric);
+        EXPECT_TRUE(compiler.parse(source));
+        return compiler.generate_code();
+    };
+    auto first = compile("int value() { return 1; }");
+    auto second = compile("int value() { return 2; }");
+    ASSERT_TRUE(first && second);
+    auto old = LpcObject::create(fabric, "cached-module", first);
+    auto caller = compile(R"(
+        mount ("cached-module" => Module);
+        int main() { return Module::value(); }
+    )");
+    ASSERT_TRUE(caller);
+    lpcvm::Execution entry(fabric);
+    ASSERT_TRUE(caller->lookup_method("main", &entry));
+    for (int i = 0; i < 2; ++i) {
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        ASSERT_EQ(entry.execute(control, stack), 1);
+        EXPECT_EQ(std::get<uint32_t>(stack.top()), 1u);
+    }
+    LpcObject::create(fabric, "cached-module", second);
+    EXPECT_TRUE(old.expired());
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 2u);
+}
+
 TEST(FabricApplyTest, ObjectLoadingIsGuardedAndExistingObjectsBypassPolicy) {
     class LoadingRuntime : public ManagedRuntime {
     public:

@@ -189,6 +189,10 @@ struct ManagedRuntime : public std::enable_shared_from_this<ManagedRuntime> {
     // Cached logical status slot; the caller translates it using the object's layout.
     std::optional<std::size_t> lookup_lpc_status(const ObjectClass& program, std::string_view name);
 
+    // Bind a public method without retaining its class beyond the call.
+    bool lookup_lpc_method(const std::shared_ptr<ObjectClass>& program, std::string_view name,
+                           lpcvm::Execution& entry);
+
     // Select a blueprint generation before compilation binds inherited calls.
     // Override for loading, policy rejection, or substitution. The default uses
     // the program of an already registered LPC object.
@@ -211,8 +215,11 @@ protected:
 
 private:
     struct StatusQueryCache;
-    std::mutex status_query_mutex_;
+    struct MethodQueryCache;
+    std::mutex query_cache_mutex_;
     std::unique_ptr<StatusQueryCache> status_query_cache_;
+    std::unique_ptr<MethodQueryCache> method_query_cache_;
+
     std::atomic<bool> maintenance_requested_{false};
     lpcvm::ObjectRef master_; // the policy module defining rules and permissions for the fabric
     ObjectTable named_collection_; // named references to lpcvm::Object instances (owned by the fabric)

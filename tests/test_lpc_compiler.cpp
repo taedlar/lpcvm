@@ -1981,6 +1981,43 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
     }
 }
 
+TEST(LpcCompilerTest, CachedInheritedRemoteCallsUseReceiverStateAndKeywords) {
+    auto caller_fabric = std::make_shared<ManagedRuntime>();
+    auto target_fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler target_compiler;
+    target_compiler.use_fabric(target_fabric);
+    ASSERT_TRUE(target_compiler.parse(R"(
+        int value = 7;
+        int get(int n, ...args) { return value + n + args["add"]; }
+    )"));
+    auto parent = target_compiler.generate_code();
+    ASSERT_NE(parent, nullptr);
+    auto middle = std::make_shared<ObjectClass>(2);
+    middle->inherit_from(parent);
+    auto child = std::make_shared<ObjectClass>(3);
+    child->inherit_from(middle);
+    auto first = lpcvm::create_shared<LpcObject>(target_fabric, child);
+    auto second = lpcvm::create_shared<LpcObject>(target_fabric, child);
+    (*second->state())[5] = uint32_t{50};
+
+    LpcCompiler caller_compiler;
+    caller_compiler.use_fabric(caller_fabric);
+    ASSERT_TRUE(caller_compiler.parse(
+        "int run(object target) { return target->get(3, add = 4); }"));
+    auto caller = caller_compiler.generate_code();
+    ASSERT_NE(caller, nullptr);
+    lpcvm::Execution entry(caller_fabric);
+    ASSERT_TRUE(caller->lookup_method("run", &entry));
+    for (int i = 0; i < 4; ++i) {
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        stack.push(lpcvm::ObjectHandle(i % 2 ? second : first));
+        ASSERT_EQ(entry.execute(control, stack, 1), 1);
+        EXPECT_EQ(numeric_value(stack.top()), i % 2 ? 57 : 14);
+        EXPECT_TRUE(control.empty());
+    }
+}
+
 TEST(LpcCompilerTest, CallsNormalizeArgumentCountsBeforeAllocatingLocals) {
     LpcCompiler compiler;
     ASSERT_TRUE(compiler.parse(R"(
