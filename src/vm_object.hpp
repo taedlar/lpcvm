@@ -16,6 +16,7 @@
 struct ManagedRuntime;
 class LpcContainer;
 class LpcObject;
+class ObjectClass;
 
 namespace lpcvm {
 
@@ -454,6 +455,8 @@ using ObjectHandle = Handle<Object, SharedPtr<Object>>;
 
 namespace detail {
 int apply_object_status(bool& value, const ObjectRef& object, std::optional<std::size_t> index);
+std::optional<bool> query_object_status(const ObjectRef& object, void* member_identity,
+    const ObjectClass* program, std::size_t site_index);
 }
 
 class Object {
@@ -479,15 +482,27 @@ public:
         Prototype
     };
 
+    /**
+     * @brief Query the status of a member of the object.
+     * @param member_identity A pointer to an LpcString interned in the object's fabric.
+     * @return Type of the member as a MemberType enum value. Returns NotSupported if the member is not recognized.
+     */
     virtual MemberType query_member(void* member_identity) const { return NotSupported; }
 
-    /// Identities are LpcString pointers interned in this object's fabric.
-    /// Unknown statuses read as false and cannot be set; set_status returns
-    /// whether the identity was resolved. The string-view overload interns in
-    /// this object's live fabric before querying.
-    virtual bool query_status(void* member_identity) const;
-    bool query_status(std::string_view name) const;
-    bool set_status(void* member_identity, bool value);
+    /**
+     * @brief Query the status of a member of the object.
+     * @param member_identity A pointer to an LpcString interned in the object's fabric.
+     * @return An optional boolean indicating the status of the member. Returns std::nullopt if the status is not exposed.
+     */
+    virtual std::optional<bool> query_status(void* member_identity) const;
+
+    /**
+     * @brief Set the status of a member of the object.
+     * @param member_identity A pointer to an LpcString interned in the object's fabric.
+     * @param value The status value to set.
+     * @return True if the status was successfully set, false otherwise.
+     */
+    virtual bool set_status(void* member_identity, bool value);
 
     /**
      * @brief Call a method function on the object by its identifier.
@@ -562,6 +577,8 @@ private:
     lpcvm::Containment* weave_; // a weave in the fabric defines where an object is contained or what it contains
 
     friend int detail::apply_object_status(bool&, const ObjectRef&, std::optional<std::size_t>);
+    friend std::optional<bool> detail::query_object_status(const ObjectRef&, void*,
+        const ObjectClass*, std::size_t);
     struct StatusStorage {
         explicit StatusStorage(std::size_t count)
             : bits(count / 8 + (count % 8 != 0), '\0'), count(count) {}

@@ -71,39 +71,43 @@ int apply_object_load(ManagedRuntime& sb, ObjectRef& object, std::string_view na
 }
 
 int apply_object_status(bool& value, const ObjectRef& object, void* member_identity) {
-    return detail::apply_object_status(value, object, member_identity, nullptr, 0);
+    value = false;
+    const auto result = detail::query_object_status(object, member_identity, nullptr, 0);
+    value = result.value_or(false);
+    return LPCVM_APPLY_SUCCESS;
 }
 
-int detail::apply_object_status(bool& value, const ObjectRef& object, void* member_identity,
+std::optional<bool> detail::query_object_status(const ObjectRef& object, void* member_identity,
         const ObjectClass* program, std::size_t site_index) {
-    value = false;
     if (!object)
         throw std::invalid_argument("Status query requires an object");
     const auto fabric = object->retain_fabric();
     if (!fabric)
         throw std::runtime_error("Status query requires a live fabric");
-    if (member_identity) {
-        const auto identity = fabric->make_shared_string(static_cast<LpcString*>(member_identity)->view());
-        if (const auto provided = fabric->query_object_status(object, *identity)) {
-            value = *provided;
-        } else if (auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
-                   program && lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
-            const auto& site = program->status_query(site_index);
-            const auto* receiver = lpc_object->program_ptr();
-            const auto epoch = ObjectClass::layout_epoch();
-            std::optional<std::size_t> index;
-            if (!site.lookup(receiver->identity(), epoch, index)) {
-                index = receiver->lookup_status(identity->view());
-                if (index)
-                    index = lpc_object->state()->status_index(*index);
-                site.remember(receiver->identity(), epoch, index);
-            }
-            return detail::apply_object_status(value, object, index);
-        } else {
-            value = object->query_status(&*identity);
+    if (!member_identity)
+        return std::nullopt;
+    const auto identity = fabric->make_shared_string(static_cast<LpcString*>(member_identity)->view());
+    if (const auto provided = fabric->query_object_status(object, *identity))
+        return provided;
+    if (auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
+        program && lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
+        const auto& site = program->status_query(site_index);
+        const auto* receiver = lpc_object->program_ptr();
+        const auto epoch = ObjectClass::layout_epoch();
+        std::optional<std::size_t> index;
+        if (!site.lookup(receiver->identity(), epoch, index)) {
+            index = receiver->lookup_status(identity->view());
+            if (index)
+                index = lpc_object->state()->status_index(*index);
+            site.remember(receiver->identity(), epoch, index);
         }
+        if (!index)
+            return std::nullopt;
+        bool value = false;
+        detail::apply_object_status(value, object, index);
+        return value;
     }
-    return LPCVM_APPLY_SUCCESS;
+    return object->query_status(&*identity);
 }
 
 void apply_uncaught_exception(ManagedRuntime& sb, const LpcMappingRef& error,

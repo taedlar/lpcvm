@@ -250,10 +250,16 @@ TEST_F(NativeCallTest, StatusQueriesUseRuntimeModuleAndObjectState) {
     auto result = run(R"(
         int main() {
             mount ("statuses" => M);
-            return M::ready + M::missing * 2;
+            return M::ready;
         }
     )");
-    EXPECT_EQ(std::get<int64_t>(result), 1);
+    EXPECT_EQ(std::get<int32_t>(result), 1);
+    EXPECT_THROW(run(R"(
+        int main() {
+            mount ("statuses" => M);
+            return M::missing;
+        }
+    )"), std::runtime_error);
     fabric->emplace_object(lpcvm::create_shared<StatusModule>(fabric, false));
     result = run(R"(
         int main() {
@@ -265,7 +271,7 @@ TEST_F(NativeCallTest, StatusQueriesUseRuntimeModuleAndObjectState) {
     result = run(R"(
         int main() {
             mount ("test" => M);
-            return M::value + M::value();
+            return M::value();
         }
     )");
     EXPECT_EQ(std::get<int32_t>(result), 7);
@@ -307,7 +313,8 @@ TEST_F(NativeCallTest, StatusInitializerSupportsCatchLocalsAndMounts) {
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     auto object = lpcvm::create_shared<LpcObject>(fabric, program);
-    EXPECT_TRUE(object->query_status("caught"));
+    auto caught = fabric->make_shared_string("caught");
+    EXPECT_EQ(object->query_status(&*caught), true);
 }
 
 TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {

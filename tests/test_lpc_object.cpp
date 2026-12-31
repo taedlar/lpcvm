@@ -18,6 +18,11 @@
 
 static_assert(!std::is_copy_constructible_v<ManagedRuntime>);
 
+std::optional<bool> read_status(lpcvm::Object& object, ManagedRuntime& fabric, std::string_view name) {
+    const auto identity = fabric.make_shared_string(name);
+    return object.query_status(&*identity);
+}
+
 TEST(ObjectContainmentTest, MovesAndEjectsPreserveInventoryLinks) {
     auto runtime = std::make_shared<ManagedRuntime>();
     auto root = lpcvm::create_shared<lpcvm::Object>(runtime);
@@ -308,9 +313,9 @@ TEST(LpcObjectTest, StatusesArePrivateUnlessExplicitlyPublic) {
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     auto object = lpcvm::create_shared<LpcObject>(runtime, program);
-    EXPECT_FALSE(object->query_status("implicit"));
-    EXPECT_FALSE(object->query_status("hidden"));
-    EXPECT_TRUE(object->query_status("exposed"));
+    EXPECT_EQ(read_status(*object, *runtime, "implicit"), std::nullopt);
+    EXPECT_EQ(read_status(*object, *runtime, "hidden"), std::nullopt);
+    EXPECT_EQ(read_status(*object, *runtime, "exposed"), true);
     auto method = runtime->make_shared_string("read_private");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
@@ -334,14 +339,14 @@ TEST(LpcObjectTest, StatusIdentityRespectsVisibilityAndOwnsState) {
     auto visible = runtime->make_shared_string("visible");
     auto hidden = runtime->make_shared_string("hidden");
     auto missing = runtime->make_shared_string("missing");
-    EXPECT_FALSE(first->query_status(&*visible));
+    EXPECT_EQ(first->query_status(&*visible), false);
     EXPECT_TRUE(first->set_status(&*visible, true));
-    EXPECT_TRUE(first->query_status(&*visible));
-    EXPECT_FALSE(second->query_status(&*visible));
-    EXPECT_FALSE(first->query_status(&*hidden));
+    EXPECT_EQ(first->query_status(&*visible), true);
+    EXPECT_EQ(second->query_status(&*visible), false);
+    EXPECT_EQ(first->query_status(&*hidden), std::nullopt);
     EXPECT_FALSE(first->set_status(&*hidden, false));
     EXPECT_FALSE(first->set_status(&*missing, true));
-    EXPECT_FALSE(first->query_status(nullptr));
+    EXPECT_EQ(first->query_status(nullptr), std::nullopt);
     EXPECT_FALSE(first->set_status(nullptr, true));
 }
 
@@ -369,35 +374,35 @@ TEST(ObjectStatusTest, NativeIdentitiesUseSharedPackedStorage) {
     for (auto index : {0, 7, 8, 63, 64, 119, 120, 129}) {
         SCOPED_TRACE(index);
         auto* identity = &*first->names[index];
-        EXPECT_FALSE(first->query_status(identity));
+        EXPECT_EQ(first->query_status(identity), false);
         ASSERT_TRUE(first->set_status(identity, true));
-        EXPECT_TRUE(first->query_status(identity));
-        EXPECT_FALSE(second->query_status(identity));
+        EXPECT_EQ(first->query_status(identity), true);
+        EXPECT_EQ(second->query_status(identity), false);
         ASSERT_TRUE(first->set_status(identity, false));
-        EXPECT_FALSE(first->query_status(identity));
+        EXPECT_EQ(first->query_status(identity), false);
     }
     for (auto index : {7, 8, 119, 120})
         ASSERT_TRUE(first->set_status(&*first->names[index], true));
     ASSERT_TRUE(first->set_status(&*first->names[8], false));
-    EXPECT_TRUE(first->query_status(&*first->names[7]));
-    EXPECT_FALSE(first->query_status(&*first->names[8]));
-    EXPECT_TRUE(first->query_status(&*first->names[119]));
-    EXPECT_TRUE(first->query_status(&*first->names[120]));
+    EXPECT_EQ(first->query_status(&*first->names[7]), true);
+    EXPECT_EQ(first->query_status(&*first->names[8]), false);
+    EXPECT_EQ(first->query_status(&*first->names[119]), true);
+    EXPECT_EQ(first->query_status(&*first->names[120]), true);
     auto missing = runtime->make_shared_string("missing");
     EXPECT_FALSE(first->set_status(&*missing, true));
-    EXPECT_FALSE(first->query_status(&*missing));
+    EXPECT_EQ(first->query_status(&*missing), std::nullopt);
     first->reset_storage(0);
     EXPECT_THROW(first->query_status(&*first->names[0]), std::out_of_range);
     first->reset_storage(130);
-    EXPECT_FALSE(first->query_status(&*first->names[7]));
-    EXPECT_FALSE(first->query_status(&*first->names[120]));
+    EXPECT_EQ(first->query_status(&*first->names[7]), false);
+    EXPECT_EQ(first->query_status(&*first->names[120]), false);
     ASSERT_TRUE(first->set_status(&*first->names[0], true));
     first->reset_storage(1);
-    EXPECT_FALSE(first->query_status(&*first->names[0]));
+    EXPECT_EQ(first->query_status(&*first->names[0]), false);
     EXPECT_THROW(first->set_status(&*first->names[1], true), std::out_of_range);
     first->reset_storage(121);
     ASSERT_TRUE(first->set_status(&*first->names[120], true));
-    EXPECT_TRUE(first->query_status(&*first->names[120]));
+    EXPECT_EQ(first->query_status(&*first->names[120]), true);
 }
 
 TEST(LpcObjectTest, StatusBytecodeRequiresItsOwningObject) {
@@ -438,38 +443,51 @@ TEST(LpcObjectTest, StatusInitializersAndAssignmentsArePerInstanceBooleans) {
         object identity(object other) { evaluations += 1; return other; }
         int once(object other) { evaluations = 0; identity(other)->active; return evaluations; }
         int inspect(object other) {
-            return other->active + other->from_self * 2 + other->unset * 4
-                + other->secret * 8 + other->get * 16;
+            return other->active + other->from_self * 2 + other->unset * 4;
         }
+        int inspect_secret(object other) { return other->secret; }
+        int inspect_missing(object other) { return other->absent; }
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr) << compiler.messages().back().text;
     auto first = lpcvm::create_shared<LpcObject>(runtime, program);
     auto second = lpcvm::create_shared<LpcObject>(runtime, program);
-    EXPECT_TRUE(first->query_status("active"));
-    EXPECT_TRUE(first->query_status("from_self"));
-    EXPECT_FALSE(first->query_status("unset"));
-    EXPECT_FALSE(first->query_status("secret"));
-    EXPECT_FALSE(first->query_status("get"));
+    EXPECT_EQ(read_status(*first, *runtime, "active"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "from_self"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "unset"), false);
+    EXPECT_EQ(read_status(*first, *runtime, "secret"), std::nullopt);
+    EXPECT_EQ(read_status(*first, *runtime, "get"), std::nullopt);
     auto method = runtime->make_shared_string("set");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     stack.push(int32_t{0});
     ASSERT_EQ(first->call_method(&*method, &stack, &control, 1), 1);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
-    EXPECT_FALSE(first->query_status("active"));
-    EXPECT_TRUE(second->query_status("active"));
+    EXPECT_EQ(read_status(*first, *runtime, "active"), false);
+    EXPECT_EQ(read_status(*second, *runtime, "active"), true);
     stack.pop();
     stack.push(runtime->make_shared_string(""));
     ASSERT_EQ(first->call_method(&*method, &stack, &control, 1), 1);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
-    EXPECT_TRUE(first->query_status("active"));
+    EXPECT_EQ(read_status(*first, *runtime, "active"), true);
     stack.pop();
     stack.push(lpcvm::ObjectHandle(second));
     auto inspect = runtime->make_shared_string("inspect");
     ASSERT_EQ(first->call_method(&*inspect, &stack, &control, 1), 1);
     EXPECT_EQ(std::get<int64_t>(stack.top()), 3);
     stack.pop();
+    auto inspect_secret = runtime->make_shared_string("inspect_secret");
+    lpcvm::DataStack secret_stack;
+    lpcvm::ReturnStack secret_control;
+    secret_stack.push(lpcvm::ObjectHandle(second));
+    EXPECT_THROW(first->call_method(&*inspect_secret, &secret_stack, &secret_control, 1),
+                 std::runtime_error);
+    auto inspect_missing = runtime->make_shared_string("inspect_missing");
+    lpcvm::DataStack missing_stack;
+    lpcvm::ReturnStack missing_control;
+    missing_stack.push(lpcvm::ObjectHandle(second));
+    EXPECT_THROW(first->call_method(&*inspect_missing, &missing_stack, &missing_control, 1),
+                 std::runtime_error);
     stack.push(lpcvm::ObjectHandle(second));
     auto once = runtime->make_shared_string("once");
     ASSERT_EQ(first->call_method(&*once, &stack, &control, 1), 1);
@@ -514,21 +532,21 @@ TEST(LpcObjectTest, StatusStoragePacksBitsAcrossWordBoundaries) {
     auto first = lpcvm::create_shared<LpcObject>(runtime, program);
     auto second = lpcvm::create_shared<LpcObject>(runtime, program);
     EXPECT_THROW((*first->state())[0], std::runtime_error);
-    EXPECT_TRUE(first->query_status("s0"));
-    EXPECT_FALSE(first->query_status("s63"));
+    EXPECT_EQ(read_status(*first, *runtime, "s0"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "s63"), false);
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     auto change = runtime->make_shared_string("change");
     ASSERT_EQ(first->call_method(&*change, &stack, &control, 0), 1);
     EXPECT_EQ(std::get<uint32_t>(stack.top()), 40u);
-    EXPECT_FALSE(first->query_status("s0"));
-    EXPECT_TRUE(first->query_status("s63"));
-    EXPECT_TRUE(first->query_status("s64"));
-    EXPECT_TRUE(first->query_status("s129"));
-    EXPECT_TRUE(second->query_status("s0"));
-    EXPECT_FALSE(second->query_status("s63"));
-    EXPECT_FALSE(second->query_status("s64"));
-    EXPECT_FALSE(second->query_status("s129"));
+    EXPECT_EQ(read_status(*first, *runtime, "s0"), false);
+    EXPECT_EQ(read_status(*first, *runtime, "s63"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "s64"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "s129"), true);
+    EXPECT_EQ(read_status(*second, *runtime, "s0"), true);
+    EXPECT_EQ(read_status(*second, *runtime, "s63"), false);
+    EXPECT_EQ(read_status(*second, *runtime, "s64"), false);
+    EXPECT_EQ(read_status(*second, *runtime, "s129"), false);
 }
 
 TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
@@ -591,8 +609,8 @@ TEST(LpcObjectTest, StatusQueryCacheHandlesDifferentClassesAndNativeObjects) {
     EXPECT_EQ(query(second, "ready"), 0);
     EXPECT_EQ(query(second, "other"), 1);
     EXPECT_EQ(query(first, "other"), 0);
-    EXPECT_EQ(query(hidden, "ready"), 0);
-    EXPECT_EQ(query(hidden, "ready"), 0);
+    EXPECT_THROW(query(hidden, "ready"), std::runtime_error);
+    EXPECT_THROW(query(hidden, "ready"), std::runtime_error);
     EXPECT_EQ(query(native, "ready"), 1);
     ASSERT_TRUE(native->set_status(&*native->ready_name, false));
     EXPECT_EQ(query(native, "ready"), 0);
@@ -628,7 +646,11 @@ TEST(LpcObjectTest, FabricStatusProviderPrecedesCachedAndNativeFallbacks) {
     public:
         explicit NativeStatus(const std::shared_ptr<ManagedRuntime>& fabric)
             : Object(fabric), ready(fabric->make_shared_string("ready")) {}
-        bool query_status(void* identity) const override { return identity == &*ready; }
+        std::optional<bool> query_status(void* identity) const override {
+            if (identity != &*ready)
+                return std::nullopt;
+            return true;
+        }
         LpcStringRef ready;
     };
     auto runtime = std::make_shared<StatusFabric>();
@@ -652,23 +674,24 @@ TEST(LpcObjectTest, FabricStatusProviderPrecedesCachedAndNativeFallbacks) {
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     auto query = [&](const lpcvm::ObjectRef& object, const char* method) {
-        stack.push(lpcvm::ObjectHandle(object));
+        lpcvm::DataStack query_stack;
+        lpcvm::ReturnStack query_control;
+        query_stack.push(lpcvm::ObjectHandle(object));
         auto name = caller_fabric->make_shared_string(method);
-        EXPECT_EQ(reader->call_method(&*name, &stack, &control, 1), 1);
-        const auto result = std::get<int32_t>(stack.top());
-        stack.pop();
+        EXPECT_EQ(reader->call_method(&*name, &query_stack, &query_control, 1), 1);
+        const auto result = std::get<int32_t>(query_stack.top());
         return result;
     };
 
     EXPECT_EQ(query(target, "ready"), 1);
-    EXPECT_EQ(query(target, "dynamic"), 0);
+    EXPECT_THROW(query(target, "dynamic"), std::runtime_error);
     runtime->provided = false;
     EXPECT_EQ(query(target, "ready"), 0);
     runtime->provided = true;
     EXPECT_EQ(query(target, "dynamic"), 1);
     runtime->provided.reset();
     EXPECT_EQ(query(target, "ready"), 1);
-    EXPECT_EQ(query(target, "dynamic"), 0);
+    EXPECT_THROW(query(target, "dynamic"), std::runtime_error);
     EXPECT_EQ(runtime->calls, 6);
 
     auto ready = caller_fabric->make_shared_string("ready");
@@ -676,7 +699,7 @@ TEST(LpcObjectTest, FabricStatusProviderPrecedesCachedAndNativeFallbacks) {
     runtime->provided = false;
     EXPECT_EQ(lpcvm::apply_object_status(value, target, &*ready), LPCVM_APPLY_SUCCESS);
     EXPECT_FALSE(value);
-    EXPECT_TRUE(target->query_status("ready"));
+    EXPECT_EQ(read_status(*target, *runtime, "ready"), true);
     auto local = runtime->make_shared_string("local");
     ASSERT_EQ(target->call_method(&*local, &stack, &control, 0), 1);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
@@ -713,10 +736,11 @@ TEST(LpcObjectTest, StatusQueryCacheInvalidatesWhenAnAncestorChanges) {
     auto read = runtime->make_shared_string("read");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
-    stack.push(lpcvm::ObjectHandle(old_target));
-    ASSERT_EQ(reader->call_method(&*read, &stack, &control, 1), 1);
-    EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
-    stack.pop();
+    lpcvm::DataStack missing_stack;
+    lpcvm::ReturnStack missing_control;
+    missing_stack.push(lpcvm::ObjectHandle(old_target));
+    EXPECT_THROW(reader->call_method(&*read, &missing_stack, &missing_control, 1),
+                 std::runtime_error);
     ancestor->inherit_from(added_parent);
     auto new_target = lpcvm::create_shared<LpcObject>(runtime, child);
     stack.push(lpcvm::ObjectHandle(new_target));
@@ -812,23 +836,23 @@ TEST(LpcObjectTest, InheritedStatusesUseEachInstancesInheritedState) {
     ASSERT_NE(child, nullptr);
     auto first = lpcvm::create_shared<LpcObject>(runtime, child);
     auto second = lpcvm::create_shared<LpcObject>(runtime, child);
-    EXPECT_TRUE(first->query_status("inherited"));
-    EXPECT_TRUE(first->query_status("child"));
-    EXPECT_FALSE(first->query_status("hidden"));
+    EXPECT_EQ(read_status(*first, *runtime, "inherited"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "child"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "hidden"), std::nullopt);
     auto clear = runtime->make_shared_string("clear");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     ASSERT_EQ(first->call_method(&*clear, &stack, &control, 0), 1);
-    EXPECT_FALSE(first->query_status("inherited"));
-    EXPECT_TRUE(second->query_status("inherited"));
-    EXPECT_TRUE(first->query_status("child"));
+    EXPECT_EQ(read_status(*first, *runtime, "inherited"), false);
+    EXPECT_EQ(read_status(*second, *runtime, "inherited"), true);
+    EXPECT_EQ(read_status(*first, *runtime, "child"), true);
     LpcCompiler private_compiler;
     private_compiler.use_fabric(runtime);
     ASSERT_TRUE(private_compiler.parse("private inherit \"parent\";"));
     auto private_program = private_compiler.generate_code();
     ASSERT_NE(private_program, nullptr);
     auto private_object = lpcvm::create_shared<LpcObject>(runtime, private_program);
-    EXPECT_FALSE(private_object->query_status("inherited"));
+    EXPECT_EQ(read_status(*private_object, *runtime, "inherited"), std::nullopt);
     LpcCompiler shadow_compiler;
     shadow_compiler.use_fabric(runtime);
     ASSERT_TRUE(shadow_compiler.parse("inherit \"parent\"; private status inherited;"));
@@ -852,13 +876,13 @@ TEST(LpcObjectTest, StatusInitializersRunForNamedClones) {
     const auto clone_ref = clone.lock();
     ASSERT_TRUE(blueprint_ref);
     ASSERT_TRUE(clone_ref);
-    EXPECT_TRUE((*clone_ref)->query_status("enabled"));
+    EXPECT_EQ(read_status(**clone_ref, *runtime, "enabled"), true);
     auto disable = runtime->make_shared_string("disable");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     ASSERT_EQ((*blueprint_ref)->call_method(&*disable, &stack, &control, 0), 1);
-    EXPECT_FALSE((*blueprint_ref)->query_status("enabled"));
-    EXPECT_TRUE((*clone_ref)->query_status("enabled"));
+    EXPECT_EQ(read_status(**blueprint_ref, *runtime, "enabled"), false);
+    EXPECT_EQ(read_status(**clone_ref, *runtime, "enabled"), true);
 }
 
 TEST(LpcObjectTest, RepeatedInheritedStatusesUseTheSelectedStatePath) {
@@ -884,12 +908,12 @@ TEST(LpcObjectTest, RepeatedInheritedStatusesUseTheSelectedStatePath) {
     lpcvm::ReturnStack control;
     auto clear_left = runtime->make_shared_string("clear_left");
     auto clear_right = runtime->make_shared_string("clear_right");
-    EXPECT_TRUE(object->query_status("enabled"));
+    EXPECT_EQ(read_status(*object, *runtime, "enabled"), true);
     ASSERT_EQ(object->call_method(&*clear_left, &stack, &control, 0), 1);
-    EXPECT_TRUE(object->query_status("enabled"));
+    EXPECT_EQ(read_status(*object, *runtime, "enabled"), true);
     stack.pop();
     ASSERT_EQ(object->call_method(&*clear_right, &stack, &control, 0), 1);
-    EXPECT_FALSE(object->query_status("enabled"));
+    EXPECT_EQ(read_status(*object, *runtime, "enabled"), false);
 }
 
 TEST(LpcObjectTest, CallMethodExecutesWithArgumentsStateAndFabric) {

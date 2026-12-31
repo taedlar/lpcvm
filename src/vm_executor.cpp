@@ -1157,11 +1157,11 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
                 if (site.module && !lpc_object && !dynamic_cast<NativeModule*>(&*object))
                     throw std::runtime_error("Resource is not a module");
-                bool value;
                 const auto name = prog_->const_pool()->fetch_string(site.name);
-                if (detail::apply_object_status(value, object, &*name, prog_, oparg) != LPCVM_APPLY_SUCCESS)
-                    throw std::runtime_error("Status query denied");
-                const int32_t result = value ? 1 : 0;
+                const auto queried = detail::query_object_status(object, &*name, prog_, oparg);
+                if (!queried)
+                    throw std::runtime_error("Remote status not found: " + std::string(name->view()));
+                const int32_t result = *queried ? 1 : 0;
                 stack.pop();
                 stack.push(result);
             }

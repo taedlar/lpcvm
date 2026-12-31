@@ -113,6 +113,7 @@
 /// normalize the stack top to integer zero or one and leave it as the result.
 /// F_QUERY_STATUS consumes [object or module descriptor] and pushes integer
 /// zero or one; its operand selects a program-owned query site and name.
+/// An unresolved status raises a runtime error in the LPC caller.
 /// These containment opcodes require a zero argument and object handles as operands.
 /// F_SWAP exchanges the top two stack values; its argument must be zero.
 /// F_STORE_LOCAL_BUFFER copies the stack-top string into an LpcBuffer local, reusing it when unshared.
