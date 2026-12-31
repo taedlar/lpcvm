@@ -338,6 +338,26 @@ TEST_F(NativeCallTest, StatusInitializerSupportsCatchLocalsAndMounts) {
     EXPECT_EQ(object->query_status(&*caught), true);
 }
 
+TEST_F(NativeCallTest, VariableInitializerSupportsCatchLocalsAndMounts) {
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        mixed caught = catch {
+            int local = 0;
+            mount ("test" => M);
+            local = M::value();
+            if (local) 1 / 0;
+        };
+        int after = 17;
+    )"));
+    EXPECT_EQ(compiler.get_globals()->lookup("local"), nullptr);
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto object = lpcvm::create_shared<LpcObject>(fabric, program);
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*object->state())[0]));
+    EXPECT_EQ(std::get<uint32_t>((*object->state())[1]), 17u);
+}
+
 TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {
     EXPECT_EQ(std::get<int32_t>(run(R"(
         int main() {

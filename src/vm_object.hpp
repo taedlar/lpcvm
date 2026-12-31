@@ -253,7 +253,7 @@ SharedPtr<T> create_shared(Args&&... args) {
     SharedPtr<T> result(obj, typename SharedPtr<T>::AdoptRetainedReference{});
     // Initializers need a live control block so `self` can be used safely.
     if constexpr (std::is_same_v<T, ::LpcObject>)
-        obj->initialize_statuses();
+        obj->initialize_declarations();
     return result;
 }
 

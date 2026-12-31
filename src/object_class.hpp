@@ -28,7 +28,7 @@ public:
 
     // A constant table is required to intern variable and status names from globals.
     ObjectClass(std::size_t num_vars = 0, ConstTable* consts = nullptr, SymbolTable* globals = nullptr,
-                std::size_t num_methods = 0);
+                std::size_t num_methods = 0, bool allow_implicit_create = false);
     ~ObjectClass() = default;
 
     // Host-supplied compilation identity, independent of debug/#line locations.
@@ -42,9 +42,7 @@ public:
     bool is_status_variable(std::size_t index) const;
     std::optional<std::size_t> lookup_status(std::string_view name) const;
     std::shared_ptr<const ObjectStateLayout> state_layout() const;
-    std::size_t status_initializer_offset() const { return status_initializer_offset_; }
-    std::size_t status_initializer_length() const { return status_initializer_length_; }
-    uint32_t status_initializer_mounts() const { return status_initializer_mounts_; }
+    bool lookup_initializer(VirtualTable::Binding& binding) const;
 
     const uint8_t* bytecode() const { return bytecode_.data(); }
     std::size_t bytecode_size() const { return bytecode_.size(); }
@@ -166,10 +164,6 @@ private:
     };
     mutable std::shared_ptr<const StateLayoutCache> state_layout_cache_;
     std::vector<StatusQuery> status_queries_;
-    std::size_t status_initializer_offset_ = 0;
-    std::size_t status_initializer_length_ = 0;
-    uint32_t status_initializer_mounts_ = 0;
-
     // debug information
     std::map<std::size_t, SourceLocation> source_locations_;
 };

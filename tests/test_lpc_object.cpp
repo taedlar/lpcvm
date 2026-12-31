@@ -847,6 +847,57 @@ TEST(LpcObjectTest, FailedStatusInitializerDoesNotReplaceRegisteredObject) {
     EXPECT_EQ(runtime->find_object("target"), original);
 }
 
+TEST(LpcObjectTest, DeclarationInitializersRunOnceBeforeCreateAndForClones) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        int first = 2;
+        public status ready = first;
+        int second = first + ready;
+        const int fixed = 11;
+        int create(int increment) { first += increment; return first; }
+        int read() { return first * 100 + second * 10 + fixed; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    EXPECT_FALSE(program->lookup_method(VirtualTable::initializer_name, nullptr));
+    auto blueprint = LpcObject::create(runtime, "declarations", program);
+    auto clone = runtime->clone_object(blueprint);
+    auto first = blueprint.lock();
+    auto second = clone.lock();
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    auto read = runtime->make_shared_string("read");
+    auto create = runtime->make_shared_string("create");
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ((*first)->call_method(&*read, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int64_t>(stack.pop()), 241);
+    EXPECT_EQ(read_status(**first, *runtime, "ready"), true);
+    for (int i = 0; i < 2; ++i) {
+        stack.push(int32_t{5});
+        ASSERT_EQ((*first)->call_method(&*create, &stack, &control, 1), 1);
+        stack.pop();
+    }
+    ASSERT_EQ((*first)->call_method(&*read, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int64_t>(stack.pop()), 1241);
+    ASSERT_EQ((*second)->call_method(&*read, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int64_t>(stack.pop()), 241);
+}
+
+TEST(LpcObjectTest, FailedVariableInitializerDoesNotReplaceRegisteredObject) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto original = LpcObject::create(runtime, "target", nullptr);
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("int fail = 1 / 0;"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    EXPECT_THROW(LpcObject::create(runtime, "target", program), std::runtime_error);
+    EXPECT_EQ(runtime->find_object("target"), original);
+}
+
 TEST(LpcObjectTest, InheritedStatusesUseEachInstancesInheritedState) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler parent_compiler;

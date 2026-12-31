@@ -57,7 +57,7 @@ public:
         uint32_t next_inheriting{0}; // direct inheritances, independent of mount slots
         uint32_t next_local_mount{0}; // relative to the call frame mount base
         uint32_t max_local_mounts{0};
-        uint32_t status_initializer_mounts{0};
+        uint32_t initializer_mounts{0};
         uint32_t switch_depth{0}; // number of enclosing switch statements
         SymbolSignature variable_signature{};
 
@@ -114,7 +114,7 @@ private:
     std::shared_ptr<SymbolTable> globals_;
     std::shared_ptr<ASTNode> ast_;
     std::size_t num_mounts_{1};
-    uint32_t status_initializer_mounts_{0};
+    uint32_t initializer_mounts_{0};
 
     bool init();
 

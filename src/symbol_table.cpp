@@ -43,13 +43,13 @@ void SymbolTable::emplace(const std::string_view key, std::shared_ptr<SymbolTabl
     symbols_[std::string(key)] = std::move(entry);
 }
 
-void SymbolTable::emit_names(ConstTable* consts) const {
+void SymbolTable::emit_names(ConstTable* consts, bool allow_implicit_create) const {
     for (const auto& [key, entry] : symbols_) {
         auto sig = entry->signature;
         if (!sig.b.is_function)
             continue; // only process function entries
         if (!sig.b.is_const) {
-            if (sig.b.referenced)
+            if (sig.b.referenced && !(allow_implicit_create && key == "create"))
                 throw std::runtime_error("Function referenced but not defined: " + key);
             continue; // unreferenced function forward declarations
         }

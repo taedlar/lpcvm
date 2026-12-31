@@ -91,7 +91,7 @@ std::optional<ObjectClass::SourceLocation> ObjectClass::lookup_source_location(c
 }
 
 ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* globals,
-                         std::size_t num_methods)
+                         std::size_t num_methods, bool allow_implicit_create)
     : num_variables_(num_vars) {
     struct StatusBinding {
         ConstPool::IndexType name;
@@ -114,13 +114,17 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
     }
     if (consts) {
         if (globals) {
-            globals->emit_names(consts);
+            globals->emit_names(consts, allow_implicit_create);
         }
         const_pool_ = consts->freeze();
     }
     virtual_table_ = std::make_shared<VirtualTable>(const_pool_, num_methods, statuses.size());
     for (const auto& status : statuses)
         virtual_table_->add_status(status.name, status.signature, status.index);
+}
+
+bool ObjectClass::lookup_initializer(VirtualTable::Binding& binding) const {
+    return virtual_table_->lookup(VirtualTable::initializer_name, binding, true);
 }
 
 bool ObjectClass::is_status_variable(std::size_t index) const {

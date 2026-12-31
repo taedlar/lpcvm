@@ -322,7 +322,7 @@ private:
     LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass> program,
               std::string_view name = {});
     std::optional<std::size_t> resolve_status(void* member_identity) const override;
-    void initialize_statuses();
+    void initialize_declarations();
 
     LpcStringRef name_;
     std::shared_ptr<ObjectClass> program_;
