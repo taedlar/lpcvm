@@ -27,7 +27,8 @@ class ObjectClass {
 public:
 
     // A constant table is required to intern variable and status names from globals.
-    ObjectClass(std::size_t num_vars = 0, ConstTable* consts = nullptr, SymbolTable* globals = nullptr);
+    ObjectClass(std::size_t num_vars = 0, ConstTable* consts = nullptr, SymbolTable* globals = nullptr,
+                std::size_t num_methods = 0);
     ~ObjectClass() = default;
 
     // Host-supplied compilation identity, independent of debug/#line locations.
@@ -147,23 +148,6 @@ private:
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;
     std::size_t num_variables_; // (not including inherited variables)
-    struct Status {
-        std::size_t index;
-        bool is_public;
-    };
-    struct StringRefLess {
-        using is_transparent = void;
-        bool operator()(const LpcStringRef& lhs, const LpcStringRef& rhs) const {
-            return lhs->view() < rhs->view();
-        }
-        bool operator()(const LpcStringRef& lhs, std::string_view rhs) const {
-            return lhs->view() < rhs;
-        }
-        bool operator()(std::string_view lhs, const LpcStringRef& rhs) const {
-            return lhs < rhs->view();
-        }
-    };
-    std::map<LpcStringRef, Status, StringRefLess> statuses_;
     struct StateLayoutCache {
         std::shared_ptr<const ObjectStateLayout> layout;
         uint64_t epoch;

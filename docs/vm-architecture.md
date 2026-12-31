@@ -33,7 +33,9 @@ Unnamed variable slots have null name references.
 Objects with statuses allocate a status record containing a byte-packed string;
 objects without statuses allocate no status record. Small strings may avoid
 another allocation. The object resolves status identities to bit indices, while
-`ObjectState` maps logical slots to those indices.
+`ObjectState` maps logical slots to those indices. Local status names and their
+logical slot indices share the virtual table's name index with method bindings;
+the constant pool retains the names. Static call slots remain method bindings.
 
 Each instruction determines which inputs it needs: constant loads require a
 constant pool, global-slot access requires mutable state, and string creation

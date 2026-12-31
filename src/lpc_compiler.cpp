@@ -264,11 +264,10 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                     static_cast<std::size_t>(std::get<uint32_t>(*entry->value)) + 1);
             }
         }
-        prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get());
+        prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get(), num_functions);
         prog->source_file_ = parsed_source_file_;
         prog->mounts_.resize(num_mounts_);
         prog->mount_names_.resize(num_mounts_);
-        prog->virtual_table_->static_bindings_.resize(num_functions);
 
         // Collect global resources before emitting functions, regardless of declaration order.
         std::vector<std::string> unaliased_mounts;

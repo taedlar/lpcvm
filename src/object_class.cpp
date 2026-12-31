@@ -90,19 +90,25 @@ std::optional<ObjectClass::SourceLocation> ObjectClass::lookup_source_location(c
     return std::prev(next)->second;
 }
 
-ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* globals)
+ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* globals,
+                         std::size_t num_methods)
     : num_variables_(num_vars) {
+    struct StatusBinding {
+        ConstPool::IndexType name;
+        SymbolSignature signature;
+        uint32_t index;
+    };
+    std::vector<StatusBinding> statuses;
     if (globals) {
         for (const auto& [name, entry] : globals->symbols()) {
-            const bool status = entry->signature.b.data_type == T_STATUS && entry->value &&
+            const bool status = !entry->signature.b.is_function &&
+                entry->signature.b.data_type == T_STATUS && entry->value &&
                 std::holds_alternative<uint32_t>(*entry->value);
             if (status) {
                 if (!consts)
                     throw std::invalid_argument("Status names require a constant table");
-                auto interned = consts->intern_string(name);
-                const auto index = std::get<uint32_t>(*entry->value);
-                statuses_.emplace(std::move(interned), Status{index,
-                    static_cast<bool>(entry->signature.b.is_public)});
+                statuses.push_back({consts->find_or_add(std::string_view(name)),
+                                    entry->signature, std::get<uint32_t>(*entry->value)});
             }
         }
     }
@@ -112,19 +118,23 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
         }
         const_pool_ = consts->freeze();
     }
-    virtual_table_ = std::make_shared<VirtualTable>(const_pool_);
+    virtual_table_ = std::make_shared<VirtualTable>(const_pool_, num_methods, statuses.size());
+    for (const auto& status : statuses)
+        virtual_table_->add_status(status.name, status.signature, status.index);
 }
 
 bool ObjectClass::is_status_variable(std::size_t index) const {
-    for (const auto& [name, status] : statuses_)
-        if (status.index == index)
-            return true;
-    return false;
+    bool found = false;
+    virtual_table_->for_each_status([&](const auto& status) {
+        found = found || status.status_index == index;
+    });
+    return found;
 }
 
 std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) const {
-    if (const auto it = statuses_.find(name); it != statuses_.end())
-        return it->second.is_public ? std::optional<std::size_t>(it->second.index) : std::nullopt;
+    VirtualTable::Binding status;
+    if (virtual_table_->lookup_status(name, status))
+        return status.signature.b.is_public ? std::optional<std::size_t>(status.status_index) : std::nullopt;
     for (std::size_t i = inherits_.size(); i > 0; --i) {
         const auto& edge = inherits_[i - 1];
         if (!edge.signature.b.is_public)
@@ -154,13 +164,13 @@ std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
         for (std::size_t i = 0; i < program.num_variables_; ++i)
             if (layout->slots[base + i] != ObjectStateLayout::unassigned)
                 throw std::runtime_error("Overlapping inherited state layout");
-        for (const auto& [name, status] : program.statuses_) {
-            if (status.index >= program.num_variables_ ||
+        program.virtual_table_->for_each_status([&](const auto& status) {
+            if (status.status_index >= program.num_variables_ ||
                 layout->num_statuses >= ObjectStateLayout::status_marker - 1)
                 throw std::runtime_error("Invalid status layout");
-            layout->slots[base + status.index] =
+            layout->slots[base + status.status_index] =
                 ObjectStateLayout::status_marker | static_cast<uint32_t>(layout->num_statuses++);
-        }
+        });
         for (std::size_t i = 0; i < program.num_variables_; ++i)
             if (layout->slots[base + i] == ObjectStateLayout::unassigned)
                 layout->slots[base + i] = static_cast<uint32_t>(layout->num_values++);
@@ -272,5 +282,8 @@ bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* e
 const VirtualTable::Binding& ObjectClass::get_method(std::size_t index) const {
     if (!virtual_table_)
         throw std::runtime_error("VirtualTable not initialized");
-    return (*virtual_table_)[index];
+    const auto& binding = (*virtual_table_)[index];
+    if (!binding.signature.b.is_function)
+        throw std::runtime_error("Binding is not a method");
+    return binding;
 }
