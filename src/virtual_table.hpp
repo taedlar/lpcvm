@@ -21,6 +21,8 @@ class ObjectClass;
 
 class VirtualTable {
 public:
+    static constexpr std::string_view initializer_name = "\x01global-initializer";
+
     VirtualTable(std::shared_ptr<ConstPool> name_pool, std::size_t num_methods = 0,
                  std::size_t num_statuses = 0)
         : name_pool_(std::move(name_pool)) {
@@ -98,18 +100,20 @@ public:
      */
     void emplace (ConstPool::IndexType name_index, std::size_t index);
     void add_status(ConstPool::IndexType name_index, SymbolSignature signature, uint32_t index);
+    void add_initializer(const Binding& binding);
 
 private:
     friend class SymbolTable;
     friend class LpcCompiler;
 
     const Binding* find(std::string_view name) const;
+    void emplace_name(std::string_view name, std::size_t index);
 
     std::shared_ptr<ConstPool> name_pool_;
 
     /**
      * \brief The list of local method and status bindings, sorted by name.
-     * Each name must be interned in the constant pool.
+     * Names are interned in the constant pool, except the static initializer name.
      * The strong reference name_pool_ ensures that the string_view remains
      * valid.
      * 

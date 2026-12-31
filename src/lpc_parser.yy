@@ -393,8 +393,7 @@ new_var
     | opt_star L_IDENTIFIER '='
         <std::shared_ptr<SymbolTable>>{
             auto lpcc = yyget_extra(yyscanner);
-            if (lpcc->variable_signature.b.data_type == T_STATUS &&
-                !lpcc->current_scope->get_enclosing_scope()) {
+            if (!lpcc->current_scope->get_enclosing_scope()) {
                 $$ = lpcc->current_scope;
                 lpcc->current_scope = lpcc->current_scope->new_subscope(SymbolTable::ScopeType::LOCAL, 0, 0);
                 lpcc->next_local = 0;
@@ -408,7 +407,7 @@ new_var
         {
             auto lpcc = yyget_extra(yyscanner);
             if ($initializer_scope) {
-                lpcc->status_initializer_mounts = std::max(lpcc->status_initializer_mounts, lpcc->max_local_mounts);
+                lpcc->initializer_mounts = std::max(lpcc->initializer_mounts, lpcc->max_local_mounts);
                 lpcc->current_scope = $initializer_scope;
                 lpcc->next_local = 0;
                 lpcc->next_local_mount = 0;

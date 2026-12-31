@@ -59,6 +59,30 @@ TEST(LpcCompilerTest, RejectsTooManyFunctionMounts) {
     EXPECT_NE(compiler.messages().back().text.find("Too many function-local mounts"), std::string::npos);
 }
 
+TEST(LpcCompilerTest, DeclarationInitializerMountCountFitsBinding) {
+    std::string source = "mixed value = catch { mount (";
+    for (uint32_t i = 0; i < std::numeric_limits<uint16_t>::max(); ++i) {
+        if (i)
+            source += ',';
+        source += "\"local\" => M" + std::to_string(i);
+    }
+    LpcCompiler at_limit;
+    ASSERT_TRUE(at_limit.parse(source + "); };"));
+    auto program = at_limit.generate_code();
+    ASSERT_NE(program, nullptr) << (at_limit.messages().empty() ? "" : at_limit.messages().back().text);
+    VirtualTable::Binding initializer{};
+    ASSERT_TRUE(program->lookup_initializer(initializer));
+    EXPECT_EQ(initializer.num_mounts, std::numeric_limits<uint16_t>::max());
+
+    source += ",\"local\" => overflow); };";
+    LpcCompiler over_limit;
+    ASSERT_TRUE(over_limit.parse(source));
+    EXPECT_EQ(over_limit.generate_code(), nullptr);
+    ASSERT_FALSE(over_limit.messages().empty());
+    EXPECT_NE(over_limit.messages().back().text.find("Too many declaration initializer mounts"),
+              std::string::npos);
+}
+
 TEST(LpcCompilerTest, InheritancePathFitsBinding) {
     VirtualTable::Binding binding{};
     binding.set_inheriting(-1);
@@ -801,6 +825,67 @@ TEST_F(InheritanceTest, RepeatedAndDiamondPathsKeepIndependentState) {
         if (program->num_variables_inheriting() == 5)
             EXPECT_EQ(call("D", "read"), 10);
     }
+}
+
+TEST_F(InheritanceTest, DeclarationInitializersRunForEveryDiamondPath) {
+    ASSERT_TRUE(compile("A", "int value = 5; int get() { return value; }"));
+    ASSERT_TRUE(compile("B", "inherit \"A\"; int read() { return get(); }"));
+    ASSERT_TRUE(compile("C", "inherit \"A\"; int read() { return get(); }"));
+    auto child = compile("D", R"(
+        inherit "B" => Left;
+        inherit "C" => Right;
+        int sum = Left.read() + Right.read();
+        int total() { return sum; }
+    )");
+    ASSERT_TRUE(child);
+    EXPECT_EQ(call("D", "total"), 10);
+    EXPECT_EQ(call("D", "get"), 5);
+}
+
+TEST_F(InheritanceTest, PrivateParentCreateIsNotReusedByChild) {
+    ASSERT_TRUE(compile("Parent", "private void create() {}"));
+    auto child = compile("Child", "inherit \"Parent\"; int value = 2;");
+    ASSERT_TRUE(child);
+    EXPECT_TRUE(child->lookup_method("create", nullptr));
+}
+
+TEST(LpcCompilerTest, ImplicitCreateHandlesForwardDeclarationsAndNameConflicts) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse(R"(
+        int create(int n);
+        int value = 4;
+        int invoke() { create(9); return value; }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    auto object = lpcvm::create_shared<LpcObject>(runtime, program);
+    auto name = runtime->make_shared_string("invoke");
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(object->call_method(&*name, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.pop()), 4u);
+
+    LpcCompiler conflict;
+    ASSERT_TRUE(conflict.parse("int create; int value = 1;"));
+    EXPECT_EQ(conflict.generate_code(), nullptr);
+    ASSERT_FALSE(conflict.messages().empty());
+    EXPECT_NE(conflict.messages().back().text.find("conflicts with implicit create"), std::string::npos);
+
+    LpcCompiler private_create;
+    ASSERT_TRUE(private_create.parse("int value = 1; private void create() {}"));
+    auto private_program = private_create.generate_code();
+    ASSERT_NE(private_program, nullptr);
+    EXPECT_FALSE(private_program->lookup_method("create", nullptr));
+    EXPECT_TRUE(private_program->lookup_method("create", nullptr, true));
+
+    LpcCompiler private_forward;
+    ASSERT_TRUE(private_forward.parse("private void create(); int value = 1;"));
+    auto forward_program = private_forward.generate_code();
+    ASSERT_NE(forward_program, nullptr);
+    EXPECT_FALSE(forward_program->lookup_method("create", nullptr));
+    EXPECT_TRUE(forward_program->lookup_method("create", nullptr, true));
 }
 
 TEST_F(InheritanceTest, StaticBindingsSharePathsButKeepDistinctDiamondBranches) {

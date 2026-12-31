@@ -99,9 +99,9 @@ bool LpcCompiler::init() {
     impl_->ctx.next_inheriting = 0;
     impl_->ctx.next_local_mount = 0;
     impl_->ctx.max_local_mounts = 0;
-    impl_->ctx.status_initializer_mounts = 0;
+    impl_->ctx.initializer_mounts = 0;
     num_mounts_ = 1;
-    status_initializer_mounts_ = 0;
+    initializer_mounts_ = 0;
     impl_->ctx.current_file = ConstPool::INVALID_INDEX;
     if (!filename_.empty() && filename_ != "<unknown>") {
         impl_->ctx.current_file = consts_->find_or_add(filename_); // make an interned copy of current filename
@@ -177,7 +177,7 @@ bool LpcCompiler::parse() noexcept {
         impl_->parser->parse();
         ast_ = impl_->ctx.root;
         num_mounts_ = impl_->ctx.next_mount;
-        status_initializer_mounts_ = impl_->ctx.status_initializer_mounts;
+        initializer_mounts_ = impl_->ctx.initializer_mounts;
         SPDLOG_DEBUG("parsing succeeded: consts={}, global_scope={}", consts_->size(), globals_->size());
         messages_.push_back({-1, -1, "parsing succeeded"});
         result = true;
@@ -253,6 +253,27 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
 
     std::shared_ptr<ObjectClass> prog; // the object representing the compiled program
     try {
+        std::vector<const ASTNode*> initializers;
+        const auto collect_initializers = [&](const auto& visit, const ASTNode& node) -> void {
+            if (const auto* binary = std::get_if<AST::BinaryOp>(&node.node);
+                binary && binary->arg == oparg::COMMA) {
+                visit(visit, *binary->lhs);
+                visit(visit, *binary->rhs);
+            } else if (const auto* assign = std::get_if<AST::Assign>(&node.node)) {
+                const auto* variable = assign->lhs ? std::get_if<AST::Variable>(&assign->lhs->node) : nullptr;
+                if (variable && !variable->entry->signature.b.is_local)
+                    initializers.push_back(&node);
+            }
+        };
+        for (const auto& elt : prog_node.defs)
+            collect_initializers(collect_initializers, elt);
+
+        const auto create_symbol = globals_->lookup("create");
+        if (!initializers.empty()) {
+            if (create_symbol && !create_symbol->signature.b.is_function)
+                throw std::runtime_error("Global variable conflicts with implicit create method");
+            consts_->find_or_add(std::string_view("create"));
+        }
         const auto num_inherits = std::count_if(prog_node.defs.begin(), prog_node.defs.end(),
             [](const auto& def) { return std::holds_alternative<AST::Inheritance>(def.node); });
         if (static_cast<std::size_t>(num_inherits) >
@@ -266,12 +287,13 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                 if (entry->signature.b.is_const)
                     ++num_functions;
             } else if (entry->signature.b.data_type != T_RESOURCE &&
-                       entry->signature.b.data_type != T_INHERITANCE && !entry->signature.b.is_const) {
+                       entry->signature.b.data_type != T_INHERITANCE) {
                 num_global_vars = std::max(num_global_vars,
                     static_cast<std::size_t>(std::get<uint32_t>(*entry->value)) + 1);
             }
         }
-        prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get(), num_functions);
+        prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get(),
+                                             num_functions, !initializers.empty());
         prog->source_file_ = parsed_source_file_;
         prog->mounts_.resize(num_mounts_);
         prog->mount_names_.resize(num_mounts_);
@@ -382,29 +404,62 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                 func.build(*func_def);
             }
         }
-        std::vector<const ASTNode*> status_initializers;
-        const auto collect_status_initializers = [&](const auto& visit, const ASTNode& node) -> void {
-            if (const auto* binary = std::get_if<AST::BinaryOp>(&node.node);
-                binary && binary->arg == oparg::COMMA) {
-                visit(visit, *binary->lhs);
-                visit(visit, *binary->rhs);
-            } else if (const auto* assign = std::get_if<AST::Assign>(&node.node)) {
-                const auto* variable = assign->lhs ? std::get_if<AST::Variable>(&assign->lhs->node) : nullptr;
-                if (variable && variable->entry->signature.b.data_type == T_STATUS)
-                    status_initializers.push_back(&node);
+        if (!initializers.empty()) {
+            ObjectClass::ResolvedMethod create;
+            if (!prog->resolve_method("create", create, true)) {
+                VirtualTable::Binding binding{};
+                if (create_symbol)
+                    binding.signature = create_symbol->signature;
+                else {
+                    binding.signature.b.data_type = T_VOID;
+                    binding.signature.b.is_function = 1;
+                    binding.signature.b.is_public = 1;
+                }
+                binding.signature.b.is_const = 1;
+                binding.inheriting = -1;
+                if (codegen.position() > std::numeric_limits<decltype(binding.bytecode_offset)>::max())
+                    throw std::length_error("Create method bytecode offset exceeds binding limit");
+                binding.bytecode_offset = static_cast<decltype(binding.bytecode_offset)>(codegen.position());
+                std::size_t parameters = 0;
+                bool vararg = false;
+                for (const auto& elt : prog_node.defs) {
+                    const auto* decl = std::get_if<AST::FunctionDecl>(&elt.node);
+                    if (decl && decl->entry == create_symbol) {
+                        const auto& args = std::get<AST::ParameterList>(decl->param_list->node).parameters;
+                        parameters = args.size();
+                        vararg = !args.empty() && args.back()->signature.b.data_type == T_VARARG;
+                    }
+                }
+                binding.signature.b.num_formal_params = parameters;
+                codegen.emit(F_ADJUST_ARGS, static_cast<uint32_t>(parameters) |
+                             (vararg ? oparg::ARGS_VARARG : 0));
+                codegen.emit(F_RETURN, 0);
+                binding.bytecode_length = static_cast<uint32_t>(codegen.position() - binding.bytecode_offset);
+                const auto slot = prog->virtual_table_->static_bindings_.size();
+                prog->virtual_table_->static_bindings_.push_back(binding);
+                prog->virtual_table_->emplace(consts_->find("create"), slot);
             }
-        };
-        for (const auto& elt : prog_node.defs)
-            collect_status_initializers(collect_status_initializers, elt);
-        if (!status_initializers.empty()) {
-            prog->status_initializer_offset_ = codegen.position();
-            prog->status_initializer_mounts_ = status_initializer_mounts_;
-            for (const auto* initializer : status_initializers) {
+
+            VirtualTable::Binding binding{};
+            binding.signature.b.is_function = 1;
+            binding.signature.b.is_const = 1;
+            binding.inheriting = -1;
+            if (initializer_mounts_ > std::numeric_limits<decltype(binding.num_mounts)>::max())
+                throw std::length_error("Too many declaration initializer mounts");
+            binding.num_mounts = static_cast<decltype(binding.num_mounts)>(initializer_mounts_);
+            if (codegen.position() > std::numeric_limits<decltype(binding.bytecode_offset)>::max())
+                throw std::length_error("Initializer bytecode offset exceeds binding limit");
+            binding.bytecode_offset = static_cast<decltype(binding.bytecode_offset)>(codegen.position());
+            for (const auto* initializer : initializers) {
                 codegen.emit_expression(*initializer);
                 codegen.emit(F_POP_N, 1);
             }
             codegen.emit(F_RETURN, 0);
-            prog->status_initializer_length_ = codegen.position() - prog->status_initializer_offset_;
+            const auto length = codegen.position() - binding.bytecode_offset;
+            if (length > std::numeric_limits<decltype(binding.bytecode_length)>::max())
+                throw std::length_error("Initializer bytecode length exceeds binding limit");
+            binding.bytecode_length = static_cast<decltype(binding.bytecode_length)>(length);
+            prog->virtual_table_->add_initializer(binding);
         }
         for (const auto& [key, index] : calls) {
             const auto& [name, alias] = key;

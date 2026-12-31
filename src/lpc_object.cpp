@@ -25,7 +25,7 @@ LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass
 
 LpcObject::~LpcObject() = default;
 
-void LpcObject::initialize_statuses() {
+void LpcObject::initialize_declarations() {
     if (!program_)
         return;
     auto self = LpcObjectRef::retain(this);
@@ -36,18 +36,19 @@ void LpcObject::initialize_statuses() {
                 throw std::runtime_error("Inheritance has not been resolved");
             visit(visit, *edge.parent, base + static_cast<std::size_t>(edge.variable_base));
         }
-        if (!program.status_initializer_length())
+        VirtualTable::Binding initializer{};
+        if (!program.lookup_initializer(initializer))
             return;
         lpcvm::DataStack stack;
         lpcvm::ReturnStack control;
         lpcvm::Execution entry(retain_fabric());
-        entry.binding(retain_fabric(), program.bytecode() + program.status_initializer_offset(),
-                      program.status_initializer_length(), &program);
+        entry.binding(retain_fabric(), program.bytecode() + initializer.bytecode_offset,
+                      initializer.bytecode_length, &program);
         entry.as_with(state_.get(), base);
-        entry.num_mounts_ = program.status_initializer_mounts();
+        entry.num_mounts_ = initializer.num_mounts;
         entry.obj_ref_ = self;
         if (entry.execute(control, stack) != 0 || stack.size() != 0 || control.size() != 0)
-            throw std::runtime_error("Invalid status initializer result");
+            throw std::runtime_error("Invalid declaration initializer result");
     };
     initialize(initialize, *program_, 0);
 }

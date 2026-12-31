@@ -656,6 +656,36 @@ TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
     EXPECT_TRUE(std::holds_alternative<std::monostate>((*base->state())[0]));
 }
 
+TEST_F(SandboxFileTest, NewUsesInheritedOrImplicitCreateAfterDeclarationInitializers) {
+    std::ofstream(root / "std/base.lpc") <<
+        "int value = 3; int create(int n, ...args) { value = n; return 0; } "
+        "int get() { return value; }";
+    std::ofstream(root / "std/child.lpc") <<
+        "inherit \"/std/base\"; int before = self->get(); "
+        "int initial_value() { return before; }";
+    std::ofstream(root / "std/implicit.lpc") <<
+        "int value = 8; int get() { return value; }";
+    auto sandbox = std::make_shared<Sandbox>(root);
+    LpcCompiler compiler;
+    compiler.use_fabric(sandbox);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("/std/" => Package);
+        int main() {
+            object child = new(Package::child){ 7, extra = 9 };
+            object implicit = new(Package::implicit){ 12, ignored = 4 };
+            return child->initial_value() * 100 + child->get() * 10 + implicit->get();
+        }
+    )"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    Execution entry(sandbox);
+    ASSERT_TRUE(program->lookup_method("main", &entry));
+    DataStack stack;
+    ReturnStack control;
+    ASSERT_EQ(entry.execute(control, stack), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 378u);
+}
+
 TEST_F(SandboxFileTest, PackageInitializersNormalizeStatuses) {
     std::ofstream(root / "std/player.lpc") <<
         "public status ready = 1; int count; public status seen; "

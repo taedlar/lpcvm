@@ -32,12 +32,15 @@ void set_alert(mixed value) { is_alert = value; }
 int inspect(object target) { return target->is_alert; }
 ```
 
-Each instance has independent status values. They start false; declaration
-initializers run for each created instance, in source order within each class,
-with inherited classes initialized first in declaration order. The object has
-not yet been registered when these initializers run. Initializer failures
-abort creation and propagate; prior external side effects are not rolled back.
-Ordinary global-variable declaration initializers are unchanged.
+Each instance has independent status values, initially false. Global variable
+and status declaration initializers run once per instance, in source order
+within each class, with inherited paths initialized first in declaration
+order. They run before registration and before any `create` call. Initializer
+failures abort creation and propagate; prior external side effects are not rolled
+back. A class with declaration initializers reuses an available inherited
+`create`, or receives a no-op `create` if none exists. The generated method is
+public unless an explicit forward declaration specifies otherwise. A class
+with declaration initializers cannot have a non-method global named `create`.
 
 Each instance stores statuses as packed bits. Assignments convert their input
 using LPC truthiness; the assignment expression returns integer `0` or `1`. Public
@@ -46,9 +49,8 @@ statuses are queried at runtime with `object->name` or a mounted module's
 or inaccessible status raises a runtime error. Methods and prototypes are not
 statuses. The target must be live, and a missing or denied module is an error.
 Query expressions are read-only: only the owning LPC code can assign its status
-directly. Object construction
-initializer lists can also initialize the new object's own status slots, even
-when private, with the same truthiness conversion. LPC object query sites cache
+directly. Object construction initializer lists pass arguments to `create`,
+which may assign statuses. LPC object query sites cache
 the resolved status location for the most recently observed class, not its value; native
 objects handle fallback queries through `query_status`. The receiver's fabric
 can provide a computed status before either fallback is used.

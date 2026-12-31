@@ -167,7 +167,7 @@ public:
 
     const std::unordered_map<std::string, std::shared_ptr<Entry>>& symbols() const { return symbols_; }
 
-    void emit_names(ConstTable* consts) const;
+    void emit_names(ConstTable* consts, bool allow_implicit_create = false) const;
 
     // Intern a qualified call reference without declaring or exporting a method.
     std::shared_ptr<Entry> reference_method(std::string_view name, std::shared_ptr<Entry> alias);
