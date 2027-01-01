@@ -60,7 +60,7 @@ TEST(VMExecutorTest, MaintenanceRequestIsServicedDuringExecution) {
     append_noop_instructions(bytecode, 1023);
     bytecode.insert(bytecode.end(), {F_PUSH_N, 1, F_POP_N, 1, F_RETURN, 1});
     lpcvm::Execution code(fabric);
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     fabric->request_maintenance();
     std::jthread timer([&](std::stop_token stop) {
         while (!fabric->ready.load(std::memory_order_acquire)) {
@@ -99,7 +99,7 @@ TEST(VMExecutorTest, MaintenanceFailureEscapesLpcCatchAndRemainsPending) {
         F_CATCH_BEGIN, 2, F_PUSH_N, 0, F_CATCH_END, 0, F_RETURN, 0
     });
     lpcvm::Execution code(fabric);
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     fabric->request_maintenance();
@@ -133,7 +133,7 @@ TEST(VMExecutorTest, MaintenanceWaitsForExtendedInstruction) {
     lpcvm::ReturnStack control;
     fabric->stack = &stack;
     lpcvm::Execution code(fabric);
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     fabric->request_maintenance();
     EXPECT_EQ(code.execute(control, stack), 0);
     EXPECT_EQ(fabric->calls, 2);
@@ -151,7 +151,7 @@ TEST(VMExecutorTest, MaintenanceIsDeferredDuringNestedExecution) {
             request_maintenance();
             const uint8_t bytecode[] = {F_RETURN, 0};
             lpcvm::Execution nested(shared_from_this());
-            nested.binding(shared_from_this(), bytecode, sizeof(bytecode));
+            nested.with_execution_context(shared_from_this(), bytecode, sizeof(bytecode));
             lpcvm::DataStack stack;
             lpcvm::ReturnStack control;
             nested.execute(control, stack);
@@ -163,7 +163,7 @@ TEST(VMExecutorTest, MaintenanceIsDeferredDuringNestedExecution) {
     append_noop_instructions(bytecode, 1024);
     bytecode.insert(bytecode.end(), {F_RETURN, 0});
     lpcvm::Execution code(fabric);
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     fabric->request_maintenance();
@@ -185,7 +185,7 @@ TEST(VMExecutorTest, MaintenanceChecksEntryAndInstructionWindow) {
     append_noop_instructions(bytecode, 1022);
     bytecode.insert(bytecode.end(), {F_RETURN, 0});
     lpcvm::Execution code(fabric);
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     fabric->request_maintenance();
@@ -200,7 +200,7 @@ TEST(VMExecutorTest, MaintenanceChecksEntryAndInstructionWindow) {
 
     fabric->calls = 0;
     bytecode.insert(bytecode.end() - 2, {F_PUSH_N, 0});
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     fabric->request_maintenance();
     EXPECT_EQ(code.execute(control, stack), 0);
     EXPECT_EQ(fabric->calls, 2);
@@ -224,7 +224,7 @@ TEST(VMExecutorTest, MaintenanceWindowRepeats) {
     append_noop_instructions(bytecode, 2047);
     bytecode.insert(bytecode.end(), {F_PUSH_N, 1, F_POP_N, 1, F_RETURN, 0});
     lpcvm::Execution code(fabric);
-    code.binding(fabric, bytecode.data(), bytecode.size());
+    code.with_execution_context(fabric, bytecode.data(), bytecode.size());
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     fabric->stack = &stack;
@@ -254,7 +254,7 @@ TEST(VMExecutorTest, ClonePackageRejectsMalformedBytecode) {
             std::vector<uint8_t>{F_CLONE_PACKAGE, 0},
             std::vector<uint8_t>{F_PUSH_N, 2, F_CLONE_PACKAGE, 1}}) {
         lpcvm::Execution code(fabric);
-        code.binding(fabric, bytecode.data(), bytecode.size());
+        code.with_execution_context(fabric, bytecode.data(), bytecode.size());
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         EXPECT_THROW(code.execute(control, stack), std::runtime_error);
@@ -321,7 +321,7 @@ TEST(VMExecutorTest, IterationRejectsMalformedBytecode) {
             std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_INIT, 0},
             std::vector<uint8_t>{F_PUSH_N, 6, F_ITER_NEXT, 0}}) {
         lpcvm::Execution code(fabric);
-        code.binding(fabric, bytecode.data(), bytecode.size());
+        code.with_execution_context(fabric, bytecode.data(), bytecode.size());
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         EXPECT_THROW(code.execute(control, stack), std::runtime_error);
@@ -385,14 +385,14 @@ TEST(VMExecutorTest, BindingReplacesAndRetainsFabric) {
     auto replacement = std::make_shared<ManagedRuntime>();
     std::weak_ptr<ManagedRuntime> lifetime = replacement;
     const uint8_t bytecode[] = {F_RETURN, 0};
-    EXPECT_EQ(&code.binding(replacement, bytecode, sizeof(bytecode)), &code);
+    EXPECT_EQ(&code.with_execution_context(replacement, bytecode, sizeof(bytecode)), &code);
     replacement.reset();
     EXPECT_TRUE(old_lifetime.expired());
     EXPECT_FALSE(lifetime.expired());
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     EXPECT_EQ(code.execute(control, stack), 0);
-    code.binding(nullptr, bytecode, sizeof(bytecode));
+    code.with_execution_context(nullptr, bytecode, sizeof(bytecode));
     EXPECT_TRUE(lifetime.expired());
 }
 
@@ -402,13 +402,13 @@ TEST(VMExecutorTest, StateBindingPreservesExecutionFabric) {
     ObjectState state(1);
     {
         lpcvm::Execution code(fabric);
-        EXPECT_EQ(&code.as_with(&state, 1), &code);
+        EXPECT_EQ(&code.with_object_state(&state, 1), &code);
         EXPECT_EQ(code.fabric_, fabric);
         EXPECT_EQ(code.self_, &state);
         EXPECT_EQ(code.var0_, 1u);
         fabric.reset();
         EXPECT_FALSE(lifetime.expired());
-        code.as_with(nullptr);
+        code.with_object_state(nullptr);
         EXPECT_EQ(code.fabric_, lifetime.lock());
     }
     EXPECT_TRUE(lifetime.expired());
@@ -598,7 +598,7 @@ TEST(VMExecutorTest, GlobalAccessErrorPreservesTypeAndSourceLocation) {
     lpcvm::Execution code;
     ASSERT_TRUE(object->lookup_method("read", &code));
     ObjectState state(0);
-    code.as_with(&state);
+    code.with_object_state(&state);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     try {
@@ -1034,7 +1034,7 @@ TEST(VMExecutorTest, StringConstantPreservesEmbeddedNullAndExtendedIndex) {
     lpcvm::Execution code(fabric);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    ASSERT_EQ(code.binding(fabric, bytecode.data(), bytecode.size(), &prog).execute(control, stack), 1);
+    ASSERT_EQ(code.with_execution_context(fabric, bytecode.data(), bytecode.size(), &prog).execute(control, stack), 1);
     ASSERT_EQ(stack.size(), 1u);
     ASSERT_TRUE(std::holds_alternative<LpcStringRef>(stack.top()));
     EXPECT_EQ(std::get<LpcStringRef>(stack.top())->view(), text);
@@ -1108,7 +1108,7 @@ TEST(VMExecutorTest, StoreGlobal) {
 
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    EXPECT_NO_THROW(code.as_with(&this_obj).execute(control, stack));
+    EXPECT_NO_THROW(code.with_object_state(&this_obj).execute(control, stack));
     EXPECT_EQ(stack.size(), 0);
     EXPECT_TRUE(this_obj[0].index() != std::variant_npos);
     ASSERT_TRUE(std::holds_alternative<int32_t>(this_obj[0]));
@@ -1128,7 +1128,7 @@ TEST(VMExecutorTest, StoreGlobalStringRetainsOwnershipAfterExecution) {
         lpcvm::Bytecode bgen(bytecode);
         bgen.emit(F_STORE_GLOBAL, 0).emit(F_RETURN, 1);
         lpcvm::Execution code(bytecode.data(), bytecode.size());
-        ASSERT_EQ(code.as_with(&this_obj).execute(control, stack, 1), 1);
+        ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack, 1), 1);
         ASSERT_EQ(stack.size(), 1u);
         ASSERT_TRUE(std::holds_alternative<LpcStringRef>(this_obj[0]));
         ASSERT_TRUE(std::holds_alternative<LpcStringRef>(stack.top()));
@@ -1145,7 +1145,7 @@ TEST(VMExecutorTest, StoreGlobalStringRetainsOwnershipAfterExecution) {
     lpcvm::Bytecode bgen(bytecode);
     bgen.emit(F_LOAD_GLOBAL, 0).emit(F_RETURN, 1);
     lpcvm::Execution code(bytecode.data(), bytecode.size());
-    ASSERT_EQ(code.as_with(&this_obj).execute(control, stack), 1);
+    ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack), 1);
     EXPECT_EQ(std::get<LpcStringRef>(stack.top()), std::get<LpcStringRef>(this_obj[0]));
     this_obj[0] = std::monostate{};
     EXPECT_EQ(sandbox.sweep_shared_strings(), 0u);
@@ -1166,13 +1166,13 @@ TEST(VMExecutorTest, StoreGlobalStringReassignmentReleasesPreviousValue) {
     lpcvm::Execution code(bytecode.data(), bytecode.size());
 
     stack.push(sandbox.make_shared_string("first"));
-    ASSERT_EQ(code.as_with(&this_obj).execute(control, stack, 1), 0);
+    ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack, 1), 0);
     ASSERT_TRUE(stack.empty());
     const auto first_bytes = sandbox.shared_string_allocation_size();
 
     // Reassign the same shared string without losing or leaking ownership.
     stack.push(this_obj[0]);
-    ASSERT_EQ(code.as_with(&this_obj).execute(control, stack, 1), 0);
+    ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack, 1), 0);
     EXPECT_EQ(std::get<LpcStringRef>(this_obj[0]).use_count(), 2u);
     EXPECT_EQ(sandbox.sweep_shared_strings(), 0u);
 
@@ -1204,7 +1204,7 @@ TEST(VMExecutorTest, LoadGlobal) {
 
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    EXPECT_EQ(code.as_with(&this_obj).execute(control, stack), 1);
+    EXPECT_EQ(code.with_object_state(&this_obj).execute(control, stack), 1);
     ASSERT_EQ(stack.size(), 1);
     auto res = stack.pop();
     ASSERT_TRUE(std::holds_alternative<int32_t>(res));
@@ -1371,7 +1371,7 @@ TEST(VMExecutorTest, ArrayIndexValidation) {
                                   SValue(std::numeric_limits<uint64_t>::max())}) {
             const uint8_t bytecode[] = {opcode, 0, F_RETURN, 1};
             lpcvm::Execution code(runtime);
-            code.binding(runtime, bytecode, sizeof(bytecode));
+            code.with_execution_context(runtime, bytecode, sizeof(bytecode));
             lpcvm::ReturnStack control;
             lpcvm::DataStack stack;
             stack.push(array);
@@ -1383,7 +1383,7 @@ TEST(VMExecutorTest, ArrayIndexValidation) {
         for (const SValue& target : {SValue(array), SValue(LpcArrayRef{}), SValue(int32_t{7})}) {
             const uint8_t bytecode[] = {opcode, 0, F_RETURN, 1};
             lpcvm::Execution code(runtime);
-            code.binding(runtime, bytecode, sizeof(bytecode));
+            code.with_execution_context(runtime, bytecode, sizeof(bytecode));
             lpcvm::ReturnStack control;
             lpcvm::DataStack stack;
             stack.push(target);
@@ -1404,7 +1404,7 @@ TEST(VMExecutorTest, MappingIndexLoadsAndStores) {
         for (uint8_t mode : {0, 1}) {
             const uint8_t bytes[] = {F_LOAD_INDEX, mode, F_RETURN, uint8_t(mode ? 3 : 1)};
             lpcvm::Execution code(runtime);
-            code.binding(runtime, bytes, sizeof(bytes));
+            code.with_execution_context(runtime, bytes, sizeof(bytes));
             lpcvm::ReturnStack control;
             lpcvm::DataStack stack;
             stack.push(mapping);
@@ -1415,7 +1415,7 @@ TEST(VMExecutorTest, MappingIndexLoadsAndStores) {
         }
         const uint8_t bytes[] = {F_STORE_INDEX, 0, F_RETURN, 1};
         lpcvm::Execution code(runtime);
-        code.binding(runtime, bytes, sizeof(bytes));
+        code.with_execution_context(runtime, bytes, sizeof(bytes));
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         stack.push(mapping);
@@ -1436,14 +1436,14 @@ TEST(VMExecutorTest, MappingIndexRejectsInvalidBytecode) {
                                  std::vector<uint8_t>{opcode, 2},
                                  std::vector<uint8_t>{opcode, 0}}) {
             lpcvm::Execution code(runtime);
-            code.binding(runtime, bytes.data(), bytes.size());
+            code.with_execution_context(runtime, bytes.data(), bytes.size());
             lpcvm::ReturnStack control;
             lpcvm::DataStack stack;
             EXPECT_THROW(code.execute(control, stack), std::runtime_error);
         }
         const uint8_t bytes[] = {opcode, 0};
         lpcvm::Execution code(runtime);
-        code.binding(runtime, bytes, sizeof(bytes));
+        code.with_execution_context(runtime, bytes, sizeof(bytes));
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         stack.push(LpcMappingRef{});

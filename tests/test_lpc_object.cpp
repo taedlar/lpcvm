@@ -453,7 +453,7 @@ TEST(LpcObjectTest, StatusBytecodeRequiresItsOwningObject) {
         ASSERT_TRUE(program->lookup_method(name, &entry));
         lpcvm::DataStack stack;
         lpcvm::ReturnStack control;
-        EXPECT_THROW(entry.as_with(&standalone).execute(control, stack), std::runtime_error);
+        EXPECT_THROW(entry.with_object_state(&standalone).execute(control, stack), std::runtime_error);
         entry.obj_ref_ = object;
         EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
     }

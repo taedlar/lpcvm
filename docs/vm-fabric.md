@@ -231,7 +231,7 @@ in this sandbox's filesystem domain.
 
 A `lpcvm::Execution` accepts and retains a `std::shared_ptr<ManagedRuntime>`.
 Copies of the execution share ownership; destruction or rebinding releases its
-reference. `binding(fabric, bytecode, size, program)` replaces both the fabric
+reference. `with_execution_context(fabric, bytecode, size, program)` replaces both the fabric
 and bytecode binding.
 
 `LpcObject` holds a weak fabric reference to avoid ownership cycles with the
@@ -242,7 +242,7 @@ passed to the object factory.
 
 Each object uniquely owns its `ObjectState`; `state()` returns a borrowed pointer
 that remains valid while the object lives. State has no fabric reference.
-`as_with(&state)` binds the state without changing the execution's fabric.
+`with_object_state(&state)` binds the state without changing the execution's fabric.
 Statuses are stored on the object, not in `ObjectState`: executing status
 instructions requires `obj_ref_` to retain the LPC object that owns the bound
 state. Standalone states remain usable for ordinary variable instructions.
@@ -257,5 +257,5 @@ auto fabric = std::make_shared<ManagedRuntime>(); // A shared Sandbox also works
 ObjectState state(program->num_variables_inheriting());
 lpcvm::Execution entry(fabric);
 if (program->lookup_method("set_message", &entry))
-    entry.as_with(&state).execute(control, stack);
+    entry.with_object_state(&state).execute(control, stack);
 ```
