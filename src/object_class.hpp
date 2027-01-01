@@ -79,8 +79,8 @@ public:
 
     bool lookup_method (const std::string_view name, lpcvm::Execution* entry,
                         bool static_lookup = false) const;
-    // Keep mutable C strings on the name lookup path.
-    bool lookup_method(char* name, lpcvm::Execution* entry, bool static_lookup = false) const {
+    // Keep C strings on the name lookup path, including mutable buffers.
+    bool lookup_method(const char* name, lpcvm::Execution* entry, bool static_lookup = false) const {
         return lookup_method(std::string_view(name), entry, static_lookup);
     }
     bool lookup_method(void* method_identity, lpcvm::Execution* entry,

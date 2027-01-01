@@ -73,8 +73,8 @@ public:
      * \return true if the method is found, false otherwise.
      */
     bool lookup (const std::string_view name, Binding& out_binding, bool include_private = false) const;
-     // Keep mutable C strings on the name lookup path.
-    bool lookup(char* name, Binding& out_binding, bool include_private = false) const {
+    // Keep C strings on the name lookup path, including mutable buffers.
+    bool lookup(const char* name, Binding& out_binding, bool include_private = false) const {
         return lookup(std::string_view(name), out_binding, include_private);
     }
     // The identity is a live interned member name, as in lpcvm::Object.
