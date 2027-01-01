@@ -114,6 +114,7 @@ throws, leaving `value` false; provider and other exceptions propagate.
 
 Local status reads use an internal resolved-index variant. It preserves lexical
 access to private and inherited slots and does not consult the fabric provider.
+The receiving LPC object translates slots using its class-owned layout.
 Status writes do not use this apply.
 
 ## `apply_uncaught_exception`

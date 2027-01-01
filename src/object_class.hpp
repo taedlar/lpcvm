@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -17,7 +19,6 @@ namespace lpcvm {
 struct Execution;
 }
 
-class ObjectState;
 struct ObjectStateLayout;
 struct ManagedRuntime;
 
@@ -40,6 +41,12 @@ public:
     bool is_status_variable(std::size_t index) const;
     std::optional<std::size_t> lookup_status(std::string_view name) const;
     std::shared_ptr<const ObjectStateLayout> state_layout() const;
+    void freeze();
+    const ObjectStateLayout& frozen_state_layout() const {
+        if (!identity_.frozen.load(std::memory_order_acquire) || !state_layout_cache_)
+            throw std::runtime_error("Object class is not frozen");
+        return *state_layout_cache_->layout;
+    }
     bool lookup_initializer(VirtualTable::Binding& binding) const;
 
     const uint8_t* bytecode() const { return bytecode_.data(); }
@@ -96,6 +103,7 @@ private:
         Identity(const Identity&);
         Identity& operator=(const Identity&);
         uint64_t value;
+        std::atomic<bool> frozen{false};
     } identity_;
     ConstPool::IndexType source_file_ = ConstPool::INVALID_INDEX;
     std::vector<uint8_t> bytecode_;

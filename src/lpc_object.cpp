@@ -17,13 +17,32 @@ LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass
         name_ = sb->make_shared_string(name);
     }
     if (program_) {
-        const auto layout = program_->state_layout();
-        state_ = std::make_unique<ObjectState>(layout);
-        initialize_status_storage(layout->num_statuses);
+        program_->freeze();
+        const auto& layout = program_->frozen_state_layout();
+        state_ = std::unique_ptr<ObjectState>(new ObjectState(layout));
+        initialize_status_storage(layout.num_statuses);
     }
 }
 
 LpcObject::~LpcObject() = default;
+
+lpcvm::svalue_t& LpcObject::variable_at(std::size_t index) {
+    if (!program_ || !state_)
+        throw std::runtime_error("Object has no state");
+    return state_->variable_at(program_->frozen_state_layout(), index);
+}
+
+const lpcvm::svalue_t& LpcObject::variable_at(std::size_t index) const {
+    if (!program_ || !state_)
+        throw std::runtime_error("Object has no state");
+    return state_->variable_at(program_->frozen_state_layout(), index);
+}
+
+std::size_t LpcObject::status_index(std::size_t index) const {
+    if (!program_ || !state_)
+        throw std::runtime_error("Object has no state");
+    return state_->status_index(program_->frozen_state_layout(), index);
+}
 
 void LpcObject::initialize_declarations() {
     if (!program_)
@@ -44,9 +63,8 @@ void LpcObject::initialize_declarations() {
         lpcvm::Execution entry(retain_fabric());
         entry.with_execution_context(retain_fabric(), program.bytecode() + initializer.bytecode_offset,
                       initializer.bytecode_length, &program);
-        entry.with_object_state(state_.get(), base);
+        entry.with_object(self, base);
         entry.num_mounts_ = initializer.num_mounts;
-        entry.obj_ref_ = self;
         if (entry.execute(control, stack) != 0 || stack.size() != 0 || control.size() != 0)
             throw std::runtime_error("Invalid declaration initializer result");
     };
@@ -59,7 +77,7 @@ std::optional<std::size_t> LpcObject::resolve_status(void* member_identity) cons
     const auto index = program_->lookup_status(static_cast<LpcString*>(member_identity)->view());
     if (!index)
         return std::nullopt;
-    return state_->status_index(*index);
+    return status_index(*index);
 }
 
 LpcObject::MemberType LpcObject::query_member(void* member_identity) const {
@@ -79,8 +97,7 @@ int LpcObject::call_method(void* func_identity, lpcvm::DataStack* data_stack,
     if (!program_->lookup_method(static_cast<LpcString*>(func_identity)->view(), &entry))
         return -1;
 
-    entry.self_ = state_.get();
-    entry.obj_ref_ = LpcObjectRef::retain(this);
+    entry.with_object(LpcObjectRef::retain(this), entry.var0_);
     return entry.execute(*return_stack, *data_stack, static_cast<std::size_t>(num_args), has_keywords);
 }
 
@@ -92,8 +109,7 @@ int LpcObject::call_create(lpcvm::DataStack* data_stack, lpcvm::ReturnStack* ret
     if (!program_->lookup_method("create", &entry, true))
         return -1;
 
-    entry.self_ = state_.get();
-    entry.obj_ref_ = LpcObjectRef::retain(this);
+    entry.with_object(LpcObjectRef::retain(this), entry.var0_);
     return entry.execute(*return_stack, *data_stack);
 }
 

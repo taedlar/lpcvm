@@ -313,7 +313,9 @@ public:
 
     std::shared_ptr<ObjectClass> program() const noexcept { return program_; }
     const ObjectClass* program_ptr() const noexcept { return program_.get(); }
-    ObjectState* state() const noexcept { return state_.get(); }
+    lpcvm::svalue_t& variable_at(std::size_t index);
+    const lpcvm::svalue_t& variable_at(std::size_t index) const;
+    std::size_t status_index(std::size_t index) const;
 
 private:
     template <typename U, typename... Args>

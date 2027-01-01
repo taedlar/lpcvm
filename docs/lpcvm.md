@@ -43,6 +43,8 @@ See [VM Fabric](vm-fabric.md) for implementations, service contracts, and usage.
   non-handle values raise an error.
 - Hot-reloading replaces the registered blueprint object in object table with a newer version. Existing clones continue to use the old version.
 - Each object has its own **object state** (variables, I/O buffers, and other attributes).
+  Its class and inherited class graph become immutable when instantiated; a new
+  class generation is required to change inheritance.
   - The LPC `object` data type is a handle to an individual object and allows access to its state.
   - The LPC `call_other` efun calls methods defined in the object class image referenced by the object.
   - The virtual machine can also invoke methods on I/O events, timers, or policy contracts.

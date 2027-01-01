@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 
 #include <gtest/gtest.h>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -445,7 +446,6 @@ TEST(LpcObjectTest, StatusBytecodeRequiresItsOwningObject) {
     ASSERT_TRUE(compiler.parse("status flag = 1; int read() { return flag; } int write() { return flag = 0; }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    ObjectState standalone(program->state_layout());
     auto object = lpcvm::create_shared<LpcObject>(runtime, program);
     for (const auto* name : {"read", "write"}) {
         SCOPED_TRACE(name);
@@ -453,10 +453,66 @@ TEST(LpcObjectTest, StatusBytecodeRequiresItsOwningObject) {
         ASSERT_TRUE(program->lookup_method(name, &entry));
         lpcvm::DataStack stack;
         lpcvm::ReturnStack control;
-        EXPECT_THROW(entry.with_object_state(&standalone).execute(control, stack), std::runtime_error);
-        entry.obj_ref_ = object;
         EXPECT_THROW(entry.execute(control, stack), std::runtime_error);
+        EXPECT_EQ(entry.with_object(object).execute(control, stack), 1);
     }
+}
+
+TEST(LpcObjectTest, InstancesFreezeTheEntireClassGraphAndKeepTheirLayout) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("public status ready = 1; int value = 7; int read() { return value + ready; }"));
+    auto parent = compiler.generate_code();
+    ASSERT_NE(parent, nullptr);
+    auto child = std::make_shared<ObjectClass>(1);
+    child->inherit_from(parent);
+    auto instance = lpcvm::create_shared<LpcObject>(runtime, child);
+    const auto layout = child->state_layout();
+
+    auto extra = std::make_shared<ObjectClass>(1);
+    EXPECT_THROW(child->inherit_from(extra), std::runtime_error);
+    EXPECT_THROW(parent->inherit_from(extra), std::runtime_error);
+    EXPECT_THROW(*parent = ObjectClass(), std::runtime_error);
+    auto unrelated = std::make_shared<ObjectClass>();
+    unrelated->inherit_from(extra);
+    EXPECT_EQ(child->state_layout(), layout);
+
+    auto copy = std::make_shared<ObjectClass>(*child);
+    EXPECT_NO_THROW(copy->inherit_from(extra));
+    auto second = lpcvm::create_shared<LpcObject>(runtime, copy);
+    EXPECT_NE(copy->state_layout(), layout);
+
+    lpcvm::Execution entry(runtime);
+    ASSERT_TRUE(child->lookup_method("read", &entry));
+    EXPECT_EQ(entry.var0_, 1u);
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(entry.with_object(instance).execute(control, stack), 1);
+    EXPECT_EQ(std::get<int64_t>(stack.top()), 8);
+}
+
+TEST(LpcObjectTest, ConcurrentInstancesShareTheFrozenLayout) {
+    auto program = std::make_shared<ObjectClass>(1);
+    std::atomic<bool> start{false};
+    std::atomic<bool> failed{false};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back([&] {
+            while (!start.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            for (int j = 0; j < 100; ++j) {
+                auto object = lpcvm::create_shared<LpcObject>(nullptr, program);
+                object->variable_at(0).value = int32_t{j};
+                if (std::get<int32_t>(object->variable_at(0).value) != j)
+                    failed.store(true);
+            }
+        });
+    }
+    start.store(true, std::memory_order_release);
+    for (auto& thread : threads)
+        thread.join();
+    EXPECT_FALSE(failed.load());
 }
 
 TEST(LpcObjectTest, StatusInitializersAndAssignmentsArePerInstanceBooleans) {
@@ -564,7 +620,7 @@ TEST(LpcObjectTest, StatusStoragePacksBitsAcrossWordBoundaries) {
     EXPECT_EQ(layout->num_statuses, 130u);
     auto first = lpcvm::create_shared<LpcObject>(runtime, program);
     auto second = lpcvm::create_shared<LpcObject>(runtime, program);
-    EXPECT_THROW((*first->state())[0], std::runtime_error);
+    EXPECT_THROW(first->variable_at(0), std::runtime_error);
     EXPECT_EQ(read_status(*first, *runtime, "s0"), true);
     EXPECT_EQ(read_status(*first, *runtime, "s63"), false);
     lpcvm::DataStack stack;
@@ -765,17 +821,15 @@ TEST(LpcObjectTest, StatusQueryCacheInvalidatesWhenAnAncestorChanges) {
     auto child = std::make_shared<ObjectClass>();
     child->inherit_from(ancestor);
     auto reader = lpcvm::create_shared<LpcObject>(runtime, reader_program);
-    auto old_target = lpcvm::create_shared<LpcObject>(runtime, child);
+    EXPECT_FALSE(runtime->lookup_lpc_status(*child, "ready"));
+    ancestor->inherit_from(added_parent);
+    EXPECT_EQ(runtime->lookup_lpc_status(*child, "ready"), 0u);
     auto read = runtime->make_shared_string("read");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
-    lpcvm::DataStack missing_stack;
-    lpcvm::ReturnStack missing_control;
-    missing_stack.push(lpcvm::ObjectHandle(old_target));
-    EXPECT_THROW(reader->call_method(&*read, &missing_stack, &missing_control, 1),
-                 std::runtime_error);
-    ancestor->inherit_from(added_parent);
     auto new_target = lpcvm::create_shared<LpcObject>(runtime, child);
+    EXPECT_THROW(ancestor->inherit_from(std::make_shared<ObjectClass>()), std::runtime_error);
+    EXPECT_THROW(*child = ObjectClass(), std::runtime_error);
     stack.push(lpcvm::ObjectHandle(new_target));
     ASSERT_EQ(reader->call_method(&*read, &stack, &control, 1), 1);
     EXPECT_EQ(std::get<int32_t>(stack.top()), 1);
@@ -841,8 +895,10 @@ TEST(LpcObjectTest, StatusQueryCacheUsesEachObjectsLayout) {
     auto ready = runtime->make_shared_string("ready");
     EXPECT_EQ(lpcvm::detail::query_object_status(old_object, &*ready), true);
 
-    *parent = *replacement;
-    auto new_object = lpcvm::create_shared<LpcObject>(runtime, child);
+    EXPECT_THROW(*parent = *replacement, std::runtime_error);
+    auto new_child = std::make_shared<ObjectClass>();
+    new_child->inherit_from(replacement);
+    auto new_object = lpcvm::create_shared<LpcObject>(runtime, new_child);
     EXPECT_EQ(lpcvm::detail::query_object_status(new_object, &*ready), false);
     EXPECT_EQ(lpcvm::detail::query_object_status(old_object, &*ready), true);
     EXPECT_EQ(lpcvm::detail::query_object_status(new_object, &*ready), false);

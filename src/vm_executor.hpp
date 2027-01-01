@@ -9,7 +9,6 @@
 #include <stdexcept>
 #include "lpc_types.hpp"
 #include "fabric.hpp"
-#include "object_state.hpp"
 #include "vm_svalue.hpp"
 
 namespace lpcvm {
@@ -290,14 +289,13 @@ public:
     struct Frame {
         const uint8_t* pc;          // program counter (address of next instruction)
         std::size_t fp;             // frame pointer for the current frame (position of first argument in data stack)
-        std::size_t vbp;            // variable base pointer (position of global variable #0 in self_)
+        std::size_t vbp;            // variable base pointer in the receiver
         std::size_t mbp;            // mount base pointer (position of first local mount in the execution-owned mount stack)
         std::size_t ubp;            // base of this function's lexical using contexts
         const uint8_t* start;       // start of the bytecode segment
         const uint8_t* end;         // end of the bytecode segment
         lpcvm::ObjectRef obj;       // retain the caller while another object executes
         const ObjectClass* prog;
-        ObjectState* self;
         std::shared_ptr<ManagedRuntime> fabric;
         std::size_t call_slots;     // operands before the first argument (1 local, 2 remote)
     };
@@ -305,9 +303,9 @@ public:
     void push(const uint8_t* pc, std::size_t fp, std::size_t vbp, std::size_t mbp,
               const uint8_t* start, const uint8_t* end, lpcvm::ObjectRef obj,
               std::size_t ubp = 0, const ObjectClass* prog = nullptr,
-              ObjectState* self = nullptr, std::shared_ptr<ManagedRuntime> fabric = {},
+              std::shared_ptr<ManagedRuntime> fabric = {},
               std::size_t call_slots = 1) {
-        stack_.push_back({pc, fp, vbp, mbp, ubp, start, end, obj, prog, self,
+        stack_.push_back({pc, fp, vbp, mbp, ubp, start, end, obj, prog,
                           std::move(fabric), call_slots});
     }
 
@@ -355,7 +353,7 @@ struct Execution {
     }
 
     Execution(const uint8_t* bytecode, std::size_t size, const ObjectClass* prog = nullptr)
-        : start_(bytecode), end_(bytecode + size), prog_(prog), self_(nullptr), var0_(0), fabric_(nullptr) {
+        : start_(bytecode), end_(bytecode + size), prog_(prog), var0_(0), fabric_(nullptr) {
     }
 
     Execution(const uint8_t* bytecode, std::size_t size, std::size_t offset, lpcvm::ObjectRef obj)
@@ -365,12 +363,10 @@ struct Execution {
             if (!lpc_object)
                 throw std::invalid_argument("Execution requires an LPC object");
             prog_ = lpc_object->program().get();
-            self_ = lpc_object->state();
             fabric_ = obj_ref_->retain_fabric();
         }
         else {
             prog_ = nullptr;
-            self_ = nullptr;
             fabric_ = nullptr;
         }
     }
@@ -396,14 +392,17 @@ struct Execution {
     }
 
     /**
-     * @brief Sets the object state for the execution context.
+     * @brief Binds the receiving LPC object without changing the execution fabric.
      *
-     * @param self The object state to associate with the execution.
-     * @param vbp The variable base pointer within the object state.
-     * @param mbp The mount base pointer within the object state.
+     * @param object The receiving object, retained for the execution.
+     * @param vbp The variable base pointer within the object.
+     * @param mbp The mount base pointer.
      * @return A reference to the current Execution object for chaining.
      */
-    Execution& with_object_state(ObjectState* self, std::size_t vbp = 0, std::size_t mbp = 0);
+    Execution& with_object(LpcObjectRef object) {
+        return with_object(std::move(object), var0_, mnt0_);
+    }
+    Execution& with_object(LpcObjectRef object, std::size_t vbp, std::size_t mbp = 0);
 
     /**
      * @brief Executes the bytecode within the current execution context.
@@ -426,8 +425,7 @@ public:
     const uint8_t* start_ = nullptr;
     const uint8_t* end_ = nullptr;
     const ObjectClass* prog_ = nullptr; // bytecode site to get F_CALL entry
-    ObjectState* self_ = nullptr;
-    std::size_t var0_ = 0; // position of global variable #0 in self_ (inheritance offset)
+    std::size_t var0_ = 0; // position of global variable #0 in the receiver (inheritance offset)
     std::size_t mnt0_ = 0; // mount base pointer (position of first local mount in the execution-owned mount stack)
     uint32_t num_mounts_ = 0; // local mount slots for the host-entered method
     std::shared_ptr<FabricType> fabric_; // fabric associated with the execution context
