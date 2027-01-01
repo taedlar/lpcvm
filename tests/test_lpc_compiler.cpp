@@ -44,6 +44,60 @@ TEST(LpcCompilerTest, FunctionMountCountFitsBinding) {
     EXPECT_THROW(builder.build(function), std::length_error);
 }
 
+TEST(LpcCompilerTest, VirtualTableRejectsInconsistentStringInterning) {
+    class UninternedRuntime : public ManagedRuntime {
+    public:
+        LpcStringRef make_shared_string(std::string_view value) override {
+            return allocate_shared_string(value);
+        }
+    };
+    auto runtime = std::make_shared<UninternedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("int value() { return 0; }"));
+    EXPECT_EQ(compiler.generate_code(), nullptr);
+    ASSERT_FALSE(compiler.messages().empty());
+    EXPECT_NE(compiler.messages().back().text.find("consistent fabric string interning"),
+              std::string::npos);
+}
+
+TEST(LpcCompilerTest, CompiledClassesHaveConstantPools) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    for (const char* source : {"", "int value() { return 1; }"}) {
+        LpcCompiler compiler;
+        compiler.use_fabric(runtime);
+        ASSERT_TRUE(compiler.parse(source));
+        auto program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
+        ASSERT_NE(program->const_pool(), nullptr);
+        EXPECT_EQ(program->fabric(), runtime.get());
+    }
+}
+
+TEST(LpcCompilerTest, ChangingFabricReleasesOldConstantTableFirst) {
+    struct TrackingRuntime : ManagedRuntime {
+        explicit TrackingRuntime(uint32_t& count) : count(count) {}
+        ~TrackingRuntime() override { count = tracked.use_count(); }
+        uint32_t& count;
+        LpcStringRef tracked;
+    };
+    uint32_t count_at_destruction = 0;
+    auto first = std::make_shared<TrackingRuntime>(count_at_destruction);
+    auto second = std::make_shared<ManagedRuntime>();
+    first->tracked = first->make_shared_string("tracked");
+    LpcCompiler compiler;
+    compiler.use_fabric(first);
+    ASSERT_TRUE(compiler.parse("string value() { return \"tracked\"; }"));
+    ASSERT_GE(first->tracked.use_count(), 3u);
+    first.reset();
+    compiler.use_fabric(second);
+    EXPECT_EQ(count_at_destruction, 2u);
+    ASSERT_TRUE(compiler.parse("int value() { return 1; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    EXPECT_EQ(program->fabric(), second.get());
+}
+
 TEST(LpcCompilerTest, RejectsTooManyFunctionMounts) {
     std::string source = "void f() { mount (";
     for (uint32_t i = 0; i <= std::numeric_limits<uint16_t>::max(); ++i) {
@@ -231,7 +285,9 @@ TEST(CodeGeneratorTest, StringConcatenationEmissionModes) {
 }
 
 TEST(CodeGeneratorTest, LocalStringBufferEmission) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(int count; string f() {
         string left = "a"; string right = "b"; int n = 1; string result;
         result = left + right; result = result + left; result += ""; count = n; return result; })"));
@@ -243,7 +299,7 @@ TEST(CodeGeneratorTest, LocalStringBufferEmission) {
             options.use_local_string_buffer = buffer;
             auto program = compiler.generate_code(options);
             ASSERT_NE(program, nullptr);
-            lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+            lpcvm::Execution code(fabric);
             ASSERT_TRUE(program->lookup_method("f", &code));
             std::size_t buffer_stores = 0;
             std::size_t buffer_finishes = 0;
@@ -556,7 +612,9 @@ TEST(LpcCompilerTest, ForeachObjectInventoryObservesMoves) {
 }
 
 TEST(LpcCompilerTest, ContainmentOperandEvaluationOrder) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         int calls;
         object mark(object obj, int digit) { calls = calls * 10 + digit; return obj; }
@@ -569,7 +627,6 @@ TEST(LpcCompilerTest, ContainmentOperandEvaluationOrder) {
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    auto fabric = std::make_shared<ManagedRuntime>();
     auto object = lpcvm::create_shared<LpcObject>(fabric, nullptr);
     auto environment = lpcvm::create_shared<LpcObject>(fabric, nullptr);
     const lpcvm::ObjectHandle object_handle(object), environment_handle(environment);
@@ -1904,6 +1961,7 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
     auto caller_fabric = std::make_shared<ManagedRuntime>();
     auto callee_fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler callee_compiler;
+    callee_compiler.use_fabric(callee_fabric);
     ASSERT_TRUE(callee_compiler.parse(R"(
         int value;
         void set(int n) { value = n; }
@@ -1917,6 +1975,7 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
     ASSERT_NE(callee_program, nullptr);
     lpcvm::ObjectRef callee = lpcvm::create_shared<LpcObject>(callee_fabric, callee_program);
     LpcCompiler compiler;
+    compiler.use_fabric(caller_fabric);
     ASSERT_TRUE(compiler.parse(R"(
         int value;
         int calls;
@@ -2369,7 +2428,9 @@ TEST(LpcCompilerTest, ForeachBindingsAndControlFlow) {
 }
 
 TEST(LpcCompilerTest, ForeachEvaluatesCollectionOnce) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         int calls;
         mixed get_items() { calls++; return ({1, 2, 3}); }
@@ -2382,7 +2443,7 @@ TEST(LpcCompilerTest, ForeachEvaluatesCollectionOnce) {
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+    lpcvm::Execution code(fabric);
     auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
     code.with_object(receiver);
     ASSERT_TRUE(program->lookup_method("f", &code));
@@ -2874,13 +2935,14 @@ TEST(LpcCompilerTest, DestructUpdatesLvaluesAndRemovesObjects) {
         Case{"mixed a = ({({obj})}); int i = 0; destruct a[0][i++]; return ({a[0][0], alias, i});"}
     }) {
         SCOPED_TRACE(test.body);
+        auto caller = std::make_shared<ManagedRuntime>();
         LpcCompiler compiler;
+        compiler.use_fabric(caller);
         ASSERT_TRUE(compiler.parse(std::string("mixed global; mixed f(mixed obj) { mixed alias = obj; ") +
                                    test.body + " }"));
         auto program = compiler.generate_code();
         ASSERT_NE(program, nullptr);
         auto owner = std::make_shared<ManagedRuntime>();
-        auto caller = std::make_shared<ManagedRuntime>();
         auto handle = LpcObject::create(owner, "target", std::make_shared<ObjectClass>());
         auto retained = handle.lock();
         ASSERT_TRUE(retained);
@@ -3037,7 +3099,9 @@ TEST(LpcCompilerTest, ArrayElementStringsOwnTheirStorage) {
 }
 
 TEST(LpcCompilerTest, ArrayAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         mixed values;
         int order;
@@ -3052,7 +3116,7 @@ TEST(LpcCompilerTest, ArrayAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
         }
     )"));
     auto program = compiler.generate_code();
-    lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+    lpcvm::Execution code(fabric);
     ASSERT_TRUE(program->lookup_method("f", &code));
     auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
     code.with_object(receiver);
@@ -3155,7 +3219,9 @@ TEST(LpcCompilerTest, MappingStringIndexesOwnStorage) {
 }
 
 TEST(LpcCompilerTest, MappingAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         mixed values;
         int order;
@@ -3170,7 +3236,7 @@ TEST(LpcCompilerTest, MappingAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
         }
     )"));
     auto program = compiler.generate_code();
-    lpcvm::Execution code(std::make_shared<ManagedRuntime>());
+    lpcvm::Execution code(fabric);
     ASSERT_TRUE(program->lookup_method("f", &code));
     auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
     code.with_object(receiver);
@@ -3374,6 +3440,7 @@ TEST(LpcCatchTest, NestedContextsAndControlFlowUnwind) {
 TEST(LpcCatchTest, RemoteFailureRestoresCallerAndPreexistingFrames) {
     auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler callee_compiler;
+    callee_compiler.use_fabric(fabric);
     callee_compiler.set_filename("callee.lpc");
     ASSERT_TRUE(callee_compiler.parse("int fail() { return 1 / 0; }"));
     auto callee_program = callee_compiler.generate_code();

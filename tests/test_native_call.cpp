@@ -1107,6 +1107,7 @@ TEST_F(NativeCallTest, FailedGlobalMountCompilationReleasesEarlierBindings) {
 TEST_F(NativeCallTest, GlobalMountCallRequiresTheModulesFabricToRemainAlive) {
     std::shared_ptr<ObjectClass> program;
     lpcvm::ObjectHandle module;
+    lpcvm::Execution code(fabric);
     {
         auto module_fabric = std::make_shared<ManagedRuntime>();
         module = module_fabric->emplace_object(lpcvm::create_shared<TestModule>(module_fabric, "module", 3));
@@ -1115,10 +1116,9 @@ TEST_F(NativeCallTest, GlobalMountCallRequiresTheModulesFabricToRemainAlive) {
         ASSERT_TRUE(compiler.parse("mount (\"module\" => Module); int main() { return Module::value(); }"));
         program = compiler.generate_code();
         ASSERT_NE(program, nullptr);
+        ASSERT_TRUE(program->lookup_method("main", &code));
     }
     ASSERT_FALSE(module.expired());
-    lpcvm::Execution code(fabric);
-    ASSERT_TRUE(program->lookup_method("main", &code));
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     EXPECT_THROW(code.execute(control, stack), std::runtime_error);
@@ -1605,6 +1605,7 @@ TEST(FabricApplyTest, ObjectLoadingIsGuardedAndExistingObjectsBypassPolicy) {
 
 TEST_F(NativeCallTest, ObjectUsingRetainsContextAcrossCallsAndReleasesOnEveryExit) {
     LpcCompiler target_compiler;
+    target_compiler.use_fabric(fabric);
     ASSERT_TRUE(target_compiler.parse("int value(int n, ...rest) { return n; }"));
     auto target_program = target_compiler.generate_code();
     ASSERT_NE(target_program, nullptr);

@@ -54,12 +54,14 @@ LpcCompiler::~LpcCompiler() {
 void LpcCompiler::use_fabric(std::shared_ptr<FabricType> sb) {
     if (sb == fabric_)
         return;
+    if (impl_)
+        impl_->ctx.consts.reset();
+    consts_.reset();
     fabric_ = std::move(sb);
     if (impl_)
         impl_->ctx.fabric = fabric_;
     parsed_source_file_ = ConstPool::INVALID_INDEX;
     ast_.reset();
-    consts_.reset();
     globals_.reset();
 }
 
@@ -273,6 +275,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
             if (create_symbol && !create_symbol->signature.b.is_function)
                 throw std::runtime_error("Global variable conflicts with implicit create method");
             consts_->find_or_add(std::string_view("create"));
+            consts_->find_or_add(VirtualTable::initializer_name);
         }
         const auto num_inherits = std::count_if(prog_node.defs.begin(), prog_node.defs.end(),
             [](const auto& def) { return std::holds_alternative<AST::Inheritance>(def.node); });
@@ -458,7 +461,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
             if (length > std::numeric_limits<decltype(binding.bytecode_length)>::max())
                 throw std::length_error("Initializer bytecode length exceeds binding limit");
             binding.bytecode_length = static_cast<decltype(binding.bytecode_length)>(length);
-            prog->virtual_table_->add_initializer(binding);
+            prog->virtual_table_->add_initializer(consts_->find(VirtualTable::initializer_name), binding);
         }
         for (const auto& [key, index] : calls) {
             const auto& [name, alias] = key;

@@ -89,6 +89,7 @@ public:
 
     bool parse() noexcept;
     bool parse (const std::string& source) noexcept;
+    // The compilation fabric must outlive the returned class and its constant pool.
     std::shared_ptr<ObjectClass> generate_code(lpcvm::CodeGenerationOptions options = {}) noexcept;
 
     const std::vector<Message>& messages() const { return messages_; }

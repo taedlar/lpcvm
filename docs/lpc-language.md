@@ -54,6 +54,9 @@ which may assign statuses. Each receiver fabric caches resolved LPC status
 slots by class and name, not their values; native objects handle fallback
 queries through `query_status`. The receiver's fabric can provide a computed
 status before either fallback is used.
+An LPC object's class and its inherited classes share the object's fabric,
+which must outlive those classes and their constant pools. Resolving an LPC
+status by name must run on the fabric's owning thread.
 
 Statuses are private by default; `public` permits external queries. Inherited
 status lookup follows public inheritance and searches parents in reverse
@@ -621,10 +624,13 @@ configured directories. There are no implicit directories for an unnamed source.
 Absolute include names are checked directly through the fabric.
 
 All include searches and opens use `use_fabric()`'s runtime; without one, the
-compiler creates a `ManagedRuntime`. Relative host directories use the process
-working directory. With a `Sandbox`, absolute paths refer to the mudlib root and
-traversal and symlink checks apply. The sandbox object loader supplies its own
-fabric and the object's filename so local quoted includes work safely.
+compiler creates a `ManagedRuntime`. The compilation fabric must outlive every
+class and constant pool produced from it; callers that retain classes beyond
+the compiler's lifetime should supply and retain their own fabric. Relative host
+directories use the process working directory. With a `Sandbox`, absolute paths
+refer to the mudlib root and traversal and symlink checks apply. The sandbox
+object loader supplies its own fabric and the object's filename so local quoted
+includes work safely.
 
 Missing or malformed includes, active include cycles, and nesting beyond 64
 headers fail preprocessing/parsing and populate `messages()`. Preprocessor

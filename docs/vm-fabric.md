@@ -152,8 +152,10 @@ stores an owning `LpcStringRef`; the object table borrows a view of those bytes.
 to share the string and retain it after object or fabric destruction. Unnamed
 objects constructed directly have a null name reference; `create()` rejects empty
 names and null fabrics. Objects hold only a weak fabric reference, avoiding an
-ownership cycle with the object table. Unused interned names remain until sweeping
-or fabric destruction.
+ownership cycle with the object table. For an LPC object with a fabric-backed
+class, the fabric must outlive the class and its constant pool, including when
+the object is retained externally. Unused interned names remain until sweeping or
+fabric destruction.
 
 ### Object containment
 

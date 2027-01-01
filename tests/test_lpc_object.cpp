@@ -205,15 +205,48 @@ TEST(LpcSharedPtrTest, DynamicCastRetainsSuccessfulCastsOnly) {
     EXPECT_TRUE(handle.expired());
 }
 
+TEST(LpcObjectTest, VirtualTableUsesPoolOwnedNameIdentities) {
+    ManagedRuntime runtime;
+    std::unique_ptr<VirtualTable> table;
+    {
+        ConstTable names(runtime);
+        const auto visible = names.find_or_add(std::string_view("visible"));
+        const auto hidden = names.find_or_add(std::string_view("hidden"));
+        table = std::make_unique<VirtualTable>(names.freeze(), 2);
+        VirtualTable::Binding binding{};
+        binding.signature.b.is_function = 1;
+        binding.signature.b.is_public = 1;
+        binding.bytecode_offset = 7;
+        ASSERT_TRUE(table->bind(0, binding));
+        table->emplace(visible, 0);
+        binding.signature.b.is_public = 0;
+        ASSERT_TRUE(table->bind(1, binding));
+        table->emplace(hidden, 1);
+    }
+    runtime.sweep_shared_strings();
+    auto visible = runtime.make_shared_string("visible");
+    auto hidden = runtime.make_shared_string("hidden");
+    VirtualTable::Binding binding{};
+    ASSERT_TRUE(table->lookup(static_cast<void*>(&*visible), binding));
+    EXPECT_EQ(binding.bytecode_offset, 7);
+    EXPECT_FALSE(table->lookup(static_cast<void*>(&*hidden), binding));
+    EXPECT_TRUE(table->lookup(static_cast<void*>(&*hidden), binding, true));
+    EXPECT_FALSE(table->lookup(nullptr, binding));
+    char name[] = "visible";
+    EXPECT_TRUE(table->lookup(name, binding));
+}
+
 TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler parent_compiler;
+    parent_compiler.use_fabric(runtime);
     ASSERT_TRUE(parent_compiler.parse(
         "int inherited() { return 1; } private int hidden_parent() { return 2; }"));
     auto parent = parent_compiler.generate_code();
     ASSERT_NE(parent, nullptr);
 
     LpcCompiler child_compiler;
+    child_compiler.use_fabric(runtime);
     ASSERT_TRUE(child_compiler.parse(
         "int value; public int visible() { return 3; } "
         "private int hidden() { return 4; }"));
@@ -233,6 +266,9 @@ TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     EXPECT_EQ(query("value"), lpcvm::Object::NotSupported);
     EXPECT_EQ(query("missing"), lpcvm::Object::NotSupported);
     EXPECT_EQ(object->query_member(nullptr), lpcvm::Object::NotSupported);
+    char visible_name[] = "visible";
+    EXPECT_TRUE(child->lookup_method(visible_name, nullptr));
+    EXPECT_FALSE(child->lookup_method(nullptr, nullptr));
 
     SymbolSignature private_inheritance{};
     auto private_child = std::make_shared<ObjectClass>();
@@ -245,25 +281,67 @@ TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     EXPECT_EQ(empty->query_member(&*inherited), lpcvm::Object::NotSupported);
 }
 
-TEST(LpcObjectTest, StatusNamesRemainAvailableAfterInterningSweep) {
-    std::shared_ptr<ObjectClass> first;
-    std::shared_ptr<ObjectClass> second;
+TEST(LpcObjectTest, ObjectRequiresCompilationFabric) {
+    auto compilation_fabric = std::make_shared<ManagedRuntime>();
+    auto receiver_fabric = std::make_shared<ManagedRuntime>();
+    std::shared_ptr<ObjectClass> program;
     {
-        auto runtime = std::make_shared<ManagedRuntime>();
         LpcCompiler compiler;
-        compiler.use_fabric(runtime);
-        ASSERT_TRUE(compiler.parse("int value; public status ready; private status secret;"));
-        first = compiler.generate_code();
-        ASSERT_NE(first, nullptr);
-        LpcCompiler other;
-        other.use_fabric(runtime);
-        ASSERT_TRUE(other.parse("int value; public status ready;"));
-        second = other.generate_code();
-        ASSERT_NE(second, nullptr);
-
-        runtime->sweep_shared_strings();
+        compiler.use_fabric(compilation_fabric);
+        ASSERT_TRUE(compiler.parse("int value() { return 0; } private int hidden() { return 0; }"));
+        program = compiler.generate_code();
+        ASSERT_NE(program, nullptr);
     }
 
+    EXPECT_EQ(program->fabric(), compilation_fabric.get());
+    ASSERT_NE(program->const_pool(), nullptr);
+    EXPECT_EQ(program->const_pool()->fabric(), compilation_fabric.get());
+    EXPECT_THROW(lpcvm::create_shared<LpcObject>(receiver_fabric, program), std::invalid_argument);
+    lpcvm::Execution entry(receiver_fabric);
+    EXPECT_THROW(receiver_fabric->lookup_lpc_status(*program, "missing"), std::invalid_argument);
+    EXPECT_THROW(receiver_fabric->lookup_lpc_method(program, "value", entry), std::invalid_argument);
+    auto object = lpcvm::create_shared<LpcObject>(compilation_fabric, program);
+    EXPECT_THROW(program->require_fabric(receiver_fabric.get()), std::invalid_argument);
+    auto foreign_name = receiver_fabric->make_shared_string("value");
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    EXPECT_EQ(object->query_member(&*foreign_name), lpcvm::Object::Method);
+    ASSERT_EQ(object->call_method(&*foreign_name, &stack, &control, 0), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 0);
+}
+
+TEST(LpcObjectTest, CompiledObjectDoesNotRetainCompilationFabric) {
+    std::weak_ptr<ManagedRuntime> lifetime;
+    {
+        auto runtime = std::make_shared<ManagedRuntime>();
+        lifetime = runtime;
+        {
+            LpcCompiler compiler;
+            compiler.use_fabric(runtime);
+            ASSERT_TRUE(compiler.parse("int value() { return 0; }"));
+            auto program = compiler.generate_code();
+            ASSERT_NE(program, nullptr);
+            LpcObject::create(runtime, "compiled-object", program);
+        }
+        EXPECT_EQ(runtime.use_count(), 1);
+    }
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(LpcObjectTest, StatusNameLookupUsesCompilationFabric) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("int value; public status ready; private status secret;"));
+    auto first = compiler.generate_code();
+    ASSERT_NE(first, nullptr);
+    LpcCompiler other;
+    other.use_fabric(runtime);
+    ASSERT_TRUE(other.parse("int value; public status ready;"));
+    auto second = other.generate_code();
+    ASSERT_NE(second, nullptr);
+
+    runtime->sweep_shared_strings();
     const std::string query = "ready suffix";
     EXPECT_EQ(first->lookup_status(std::string_view(query).substr(0, 5)), 1u);
     EXPECT_FALSE(first->lookup_status(query));
@@ -287,6 +365,46 @@ TEST(LpcObjectTest, StatusMetadataRequiresAndUsesConstantTable) {
     EXPECT_EQ(program.lookup_status("ready"), 1u);
     EXPECT_EQ(program.const_pool()->string_count(), 1u);
     EXPECT_THROW(program.get_method(0), std::runtime_error);
+}
+
+TEST(LpcObjectTest, InheritanceRequiresOneCompilationFabric) {
+    auto parent_fabric = std::make_shared<ManagedRuntime>();
+    auto child_fabric = std::make_shared<ManagedRuntime>();
+    std::shared_ptr<ObjectClass> parent;
+    std::shared_ptr<ObjectClass> child;
+    {
+        LpcCompiler parent_compiler;
+        parent_compiler.use_fabric(parent_fabric);
+        ASSERT_TRUE(parent_compiler.parse("public status ready; int value() { return 0; }"));
+        parent = parent_compiler.generate_code();
+        ASSERT_NE(parent, nullptr);
+        LpcCompiler child_compiler;
+        child_compiler.use_fabric(child_fabric);
+        ASSERT_TRUE(child_compiler.parse("int other() { return 0; }"));
+        child = child_compiler.generate_code();
+        ASSERT_NE(child, nullptr);
+    }
+    EXPECT_THROW(child->inherit_from(parent), std::invalid_argument);
+
+    auto mutable_parent = std::make_shared<ObjectClass>();
+    EXPECT_EQ(mutable_parent->fabric(), nullptr);
+    child->inherit_from(mutable_parent);
+    auto unbound_child = std::make_shared<ObjectClass>();
+    unbound_child->inherit_from(child);
+    EXPECT_EQ(unbound_child->fabric(), nullptr);
+    EXPECT_NO_THROW(unbound_child->require_fabric(child_fabric.get()));
+    EXPECT_THROW(unbound_child->require_fabric(parent_fabric.get()), std::invalid_argument);
+    EXPECT_THROW(unbound_child->inherit_from(parent), std::invalid_argument);
+    lpcvm::Execution entry(child_fabric);
+    EXPECT_FALSE(child_fabric->lookup_lpc_status(*child, "ready"));
+    EXPECT_FALSE(child_fabric->lookup_lpc_method(child, "value", entry));
+    *mutable_parent = *parent;
+    EXPECT_EQ(child->fabric(), child_fabric.get());
+    EXPECT_EQ(unbound_child->fabric(), nullptr);
+    EXPECT_THROW(child->freeze(), std::invalid_argument);
+    EXPECT_THROW(child_fabric->lookup_lpc_status(*child, "ready"), std::invalid_argument);
+    EXPECT_THROW(child_fabric->lookup_lpc_method(child, "value", entry), std::invalid_argument);
+    EXPECT_THROW(lpcvm::create_shared<LpcObject>(child_fabric, child), std::invalid_argument);
 }
 
 TEST(LpcObjectTest, StatusAndMethodBindingsKeepIndependentInheritedLookups) {
@@ -1153,6 +1271,7 @@ TEST(LpcObjectTest, RepeatedInheritedStatusesUseTheSelectedStatePath) {
 TEST(LpcObjectTest, CallMethodExecutesWithArgumentsStateAndFabric) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(runtime);
     ASSERT_TRUE(compiler.parse(
         "int value; int main() { return 42; } "
         "void set(int n) { value = n; } int get() { return value; } "
@@ -1211,6 +1330,7 @@ TEST(LpcObjectTest, CallMethodRejectsInvalidRequestsWithoutChangingStacks) {
 TEST(LpcObjectTest, CallMethodDistinguishesKeywordAndPositionalMappings) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(runtime);
     ASSERT_TRUE(compiler.parse("mapping collect(...rest) { return rest; }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
@@ -1237,6 +1357,7 @@ TEST(LpcObjectTest, CallMethodDistinguishesKeywordAndPositionalMappings) {
 TEST(LpcObjectTest, CallMethodPropagatesExceptionWithObjectContext) {
     auto runtime = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(runtime);
     ASSERT_TRUE(compiler.parse("int fail() { return 1 / 0; }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);

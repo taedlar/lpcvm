@@ -29,8 +29,8 @@ struct ManagedRuntime;
  * fabric-scoped LpcStringRef instances.
  *
  * Type of value is not stored explicitly; it is encoded with opcodes that
- * loads the constant from the pool. The fabric must outlive any ConstTable
- * that adds constants; a frozen pool retains its strings independently.
+ * loads the constant from the pool. The fabric must outlive the ConstTable
+ * and every ConstPool created from it.
  */
 class ConstPool {
 public:
@@ -84,8 +84,16 @@ public:
         return string_refs_.size();
     }
 
+    // Borrowed compilation fabric; the fabric must outlive this pool.
+    ManagedRuntime* fabric() const noexcept { return &fabric_; }
+
 private:
     friend class ConstTable;
+    friend class VirtualTable;
+    void* name_identity(IndexType index) const;
+    void* find_name_identity(std::string_view name) const;
+    void* find_name_identity(void* identity) const;
+
     ManagedRuntime& fabric_;                       // borrowed for interning by ConstTable
     std::vector<SlotType> pool_;                   // numeric constants at O(1) access
     std::vector<LpcStringRef> string_refs_;

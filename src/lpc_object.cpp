@@ -17,6 +17,7 @@ LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass
         name_ = sb->make_shared_string(name);
     }
     if (program_) {
+        program_->require_fabric(sb.get());
         program_->freeze();
         const auto& layout = program_->state_layout();
         state_ = std::unique_ptr<ObjectState>(new ObjectState(layout));
@@ -83,7 +84,7 @@ std::optional<std::size_t> LpcObject::resolve_status(void* member_identity) cons
 LpcObject::MemberType LpcObject::query_member(void* member_identity) const {
     if (!member_identity || !program_)
         return NotSupported;
-    return program_->lookup_method(static_cast<LpcString*>(member_identity)->view(), nullptr)
+    return program_->lookup_method(member_identity, nullptr)
         ? Method : NotSupported;
 }
 
@@ -94,7 +95,7 @@ int LpcObject::call_method(void* func_identity, lpcvm::DataStack* data_stack,
         return -1;
 
     lpcvm::Execution entry(retain_fabric());
-    if (!program_->lookup_method(static_cast<LpcString*>(func_identity)->view(), &entry))
+    if (!program_->lookup_method(func_identity, &entry))
         return -1;
 
     entry.with_object(LpcObjectRef::retain(this), entry.var0_);
