@@ -295,8 +295,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
         prog = std::make_shared<ObjectClass>(num_global_vars, consts_.get(), globals_.get(),
                                              num_functions, !initializers.empty());
         prog->source_file_ = parsed_source_file_;
-        prog->mounts_.resize(num_mounts_);
-        prog->mount_names_.resize(num_mounts_);
+        prog->global_mounts_.resize(num_mounts_);
 
         // Collect global resources before emitting functions, regardless of declaration order.
         std::vector<std::string> unaliased_mounts;
@@ -337,7 +336,7 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                         const auto name = resolved->view();
                         const auto object = fabric_->find_object(name).lock();
                         if (resource && !name.empty() && (!object || dynamic_cast<LpcObject*>(&**object))) {
-                            prog->mount_names_.at(std::get<uint32_t>(*resource->entry->value)) = resolved;
+                            prog->global_mounts_.at(std::get<uint32_t>(*resource->entry->value)) = resolved;
                             continue;
                         }
                         if (!object)
@@ -345,12 +344,12 @@ std::shared_ptr<ObjectClass> LpcCompiler::generate_code(lpcvm::CodeGenerationOpt
                         if (!dynamic_cast<NativeModule*>(&**object))
                             throw std::runtime_error("Global resource is not a native module: " + std::string(name));
                         if (resource) {
-                            prog->mounts_.at(std::get<uint32_t>(*resource->entry->value)) = *object;
+                            prog->global_mounts_.at(std::get<uint32_t>(*resource->entry->value)) = *object;
                         } else {
                             unaliased_mounts.emplace_back(name);
                             if (!implicit_mount) {
                                 implicit_mount = lpcvm::create_shared<NativeModule>(fabric_);
-                                prog->mounts_[0] = implicit_mount;
+                                prog->global_mounts_[0] = lpcvm::ObjectRef(implicit_mount);
                             }
                         }
                     }

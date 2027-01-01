@@ -185,13 +185,19 @@ inline bool prepare_dependencies(const Source& source, const std::shared_ptr<Man
 
 // export_methods() allocates a copy, so inspect imports only during preflight.
 inline bool valid_dependencies(const Source& source, const ObjectClass& program) {
-    if (source.mount == Mount::Aliased)
-        return program.num_mounts() == 2 && !program.get_mount(0) && program.get_mount(1) &&
-            dynamic_cast<const BenchModule*>(&*program.get_mount(1));
-    if (source.mount == Mount::Unaliased) {
-        if (program.num_mounts() != 1 || !program.get_mount(0))
+    if (source.mount == Mount::Aliased) {
+        if (program.num_mounts() != 2 || !std::holds_alternative<std::monostate>(program.get_global_mount(0)))
             return false;
-        const auto* module = dynamic_cast<const NativeModule*>(&*program.get_mount(0));
+        const auto* mount = std::get_if<lpcvm::ObjectRef>(&program.get_global_mount(1));
+        return mount && *mount && dynamic_cast<const BenchModule*>(&**mount);
+    }
+    if (source.mount == Mount::Unaliased) {
+        if (program.num_mounts() != 1)
+            return false;
+        const auto* mount = std::get_if<lpcvm::ObjectRef>(&program.get_global_mount(0));
+        if (!mount || !*mount)
+            return false;
+        const auto* module = dynamic_cast<const NativeModule*>(&**mount);
         if (!module)
             return false;
         auto methods = module->export_methods();

@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 #include "const_pool.hpp"
 #include "virtual_table.hpp"
@@ -35,9 +36,9 @@ public:
     // Host-supplied compilation identity, independent of debug/#line locations.
     std::string_view source_file() const;
 
-    std::size_t num_mounts() const { return mounts_.size(); }
-    const lpcvm::ObjectRef& get_mount(std::size_t index) const { return mounts_.at(index); }
-    const LpcStringRef& get_mount_name(std::size_t index) const { return mount_names_.at(index); }
+    using GlobalMount = std::variant<std::monostate, lpcvm::ObjectRef, LpcStringRef>;
+    std::size_t num_mounts() const { return global_mounts_.size(); }
+    const GlobalMount& get_global_mount(std::size_t index) const { return global_mounts_.at(index); }
     // Own logical slots include statuses but exclude inherited slots.
     std::size_t num_variables() const { return num_own_variables_; }
     std::size_t num_variables_inheriting() const;
@@ -102,21 +103,25 @@ private:
     std::size_t direct_inherit_index(std::size_t index) const;
     int32_t register_inheritance_path(const std::vector<std::size_t>& path);
     std::unique_ptr<const ObjectStateLayout> build_state_layout() const;
+
+    // blueprint identity
     struct Identity {
         Identity();
         Identity(const Identity&);
-        uint64_t value;
-        std::atomic<bool> frozen{false};
+        uint64_t value; // unique identifier for the class blueprint (used for caching and validation)
+        std::atomic<bool> frozen{false}; // indicates whether the identity has been finalized
     } identity_;
-    ConstPool::IndexType source_file_ = ConstPool::INVALID_INDEX;
-    std::vector<uint8_t> bytecode_;
+    // program
     std::vector<Inheritance> inherits_;
-    std::vector<lpcvm::ObjectRef> mounts_;
-    std::vector<LpcStringRef> mount_names_;
+    std::vector<uint8_t> bytecode_;
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;
+    // dependencies
+    std::vector<GlobalMount> global_mounts_;
+    // per-instance state layout information
     std::size_t num_own_variables_;
     std::unique_ptr<const ObjectStateLayout> state_layout_;
     // debug information
+    ConstPool::IndexType source_file_ = ConstPool::INVALID_INDEX;
     std::map<std::size_t, SourceLocation> source_locations_;
 };
