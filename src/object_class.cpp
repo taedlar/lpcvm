@@ -116,7 +116,7 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
 
 ObjectClass::ObjectClass(const ObjectClass& other)
     : identity_(other.identity_), source_file_(other.source_file_), bytecode_(other.bytecode_),
-      inherits_(other.inherits_), mounts_(other.mounts_), mount_names_(other.mount_names_),
+      inherits_(other.inherits_), global_mounts_(other.global_mounts_),
       const_pool_(other.const_pool_), virtual_table_(other.virtual_table_),
       num_own_variables_(other.num_own_variables_), source_locations_(other.source_locations_) {}
 
@@ -132,8 +132,7 @@ ObjectClass& ObjectClass::operator=(const ObjectClass& other) {
     swap(source_file_, copy.source_file_);
     swap(bytecode_, copy.bytecode_);
     swap(inherits_, copy.inherits_);
-    swap(mounts_, copy.mounts_);
-    swap(mount_names_, copy.mount_names_);
+    swap(global_mounts_, copy.global_mounts_);
     swap(const_pool_, copy.const_pool_);
     swap(virtual_table_, copy.virtual_table_);
     swap(num_own_variables_, copy.num_own_variables_);

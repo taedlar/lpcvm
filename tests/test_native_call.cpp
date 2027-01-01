@@ -602,7 +602,7 @@ TEST_F(NativeCallTest, UsingContextDoesNotFallBackToGlobalMounts) {
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    auto* implicit = dynamic_cast<NativeModule*>(&*program->get_mount(0));
+    auto* implicit = dynamic_cast<NativeModule*>(&*std::get<lpcvm::ObjectRef>(program->get_global_mount(0)));
     ASSERT_NE(implicit, nullptr);
     EXPECT_TRUE(implicit->export_methods().empty());
 
@@ -701,7 +701,7 @@ TEST_F(NativeCallTest, UnaliasedGlobalMountImportsOnlyReferencedMethodsIntoSlotZ
         ASSERT_NE(program, nullptr);
     }
     ASSERT_EQ(program->num_mounts(), 2u);
-    auto* implicit = dynamic_cast<NativeModule*>(&*program->get_mount(0));
+    auto* implicit = dynamic_cast<NativeModule*>(&*std::get<lpcvm::ObjectRef>(program->get_global_mount(0)));
     ASSERT_NE(implicit, nullptr);
     const auto exported = implicit->export_methods();
     ASSERT_EQ(exported.size(), 3u);
@@ -751,7 +751,7 @@ TEST_F(NativeCallTest, UnreferencedGlobalMountsDoNotImportOrRetainMethods) {
     ASSERT_TRUE(compiler.parse("mount (\"test\", \"other\"); int main() { return 1; }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    auto* implicit = dynamic_cast<NativeModule*>(&*program->get_mount(0));
+    auto* implicit = dynamic_cast<NativeModule*>(&*std::get<lpcvm::ObjectRef>(program->get_global_mount(0)));
     ASSERT_NE(implicit, nullptr);
     EXPECT_TRUE(implicit->export_methods().empty());
     EXPECT_EQ(fabric->find_object("test").use_count(), before);
@@ -778,7 +778,7 @@ TEST_F(NativeCallTest, UnaliasedGlobalMountSearchesPastModulesWithoutTheMethod) 
     ASSERT_TRUE(compiler.parse("mount (\"limited\", \"test\"); int main() { return ::value(); }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    auto* implicit = dynamic_cast<NativeModule*>(&*program->get_mount(0));
+    auto* implicit = dynamic_cast<NativeModule*>(&*std::get<lpcvm::ObjectRef>(program->get_global_mount(0)));
     ASSERT_NE(implicit, nullptr);
     ASSERT_EQ(implicit->export_methods().size(), 1u);
     EXPECT_EQ(implicit->export_methods()[0].name->view(), "value");
@@ -909,8 +909,8 @@ TEST_F(NativeCallTest, GlobalMountsRetainCompileTimeObjectsAcrossCallsAndReplace
         ASSERT_NE(program, nullptr) << compiler.messages().back().text;
     }
     ASSERT_EQ(program->num_mounts(), 3u);
-    EXPECT_EQ(lpcvm::ObjectHandle(program->get_mount(1)), original);
-    EXPECT_FALSE(program->get_mount(0));
+    EXPECT_EQ(lpcvm::ObjectHandle(std::get<lpcvm::ObjectRef>(program->get_global_mount(1))), original);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(program->get_global_mount(0)));
     lpcvm::Execution code(execution_fabric);
     ASSERT_TRUE(program->lookup_method("main", &code));
     lpcvm::DataStack stack;
@@ -926,6 +926,40 @@ TEST_F(NativeCallTest, GlobalMountsRetainCompileTimeObjectsAcrossCallsAndReplace
     stack.pop();
     program.reset();
     EXPECT_TRUE(original.expired());
+}
+
+TEST_F(NativeCallTest, ClassCopiesPreserveNativeAndDeferredGlobalMounts) {
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse(R"(
+        mount ("test" => Native, "late" => Deferred);
+        int main() { return Native::value() + Deferred::value(); }
+    )"));
+    auto original = compiler.generate_code();
+    ASSERT_NE(original, nullptr);
+    auto copy = std::make_shared<ObjectClass>(*original);
+    auto assigned = std::make_shared<ObjectClass>();
+    *assigned = *original;
+    original.reset();
+
+    fabric->emplace_object(lpcvm::create_shared<TestModule>(fabric, "test", 91));
+    fabric->emplace_object(lpcvm::create_shared<TestModule>(fabric, "late", 23));
+    for (const auto& program : {copy, assigned}) {
+        lpcvm::Execution code(fabric);
+        ASSERT_TRUE(program->lookup_method("main", &code));
+        lpcvm::DataStack stack;
+        lpcvm::ReturnStack control;
+        ASSERT_EQ(code.execute(control, stack), 1);
+        EXPECT_EQ(std::get<int32_t>(stack.top()), 30);
+    }
+
+    fabric->emplace_object(lpcvm::create_shared<TestModule>(fabric, "late", 31));
+    lpcvm::Execution code(fabric);
+    ASSERT_TRUE(assigned->lookup_method("main", &code));
+    lpcvm::DataStack stack;
+    lpcvm::ReturnStack control;
+    ASSERT_EQ(code.execute(control, stack), 1);
+    EXPECT_EQ(std::get<int32_t>(stack.top()), 38);
 }
 
 TEST_F(NativeCallTest, GlobalMountDefersMissingLpcModulesUntilCall) {

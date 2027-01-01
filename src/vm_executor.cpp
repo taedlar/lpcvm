@@ -910,13 +910,13 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
             oparg = (extended_arg << 8) | *pc++;
             if (!prog_)
                 throw std::runtime_error("Global mount requires a program");
-            const auto& object = prog_->get_mount(oparg);
-            if (object) stack.push(object);
-            else {
-                const auto& name = prog_->get_mount_name(oparg);
-                if (!name) throw std::runtime_error("Global mount descriptor is unbound");
-                stack.push(name);
-            }
+            const auto& mount = prog_->get_global_mount(oparg);
+            if (const auto* object = std::get_if<lpcvm::ObjectRef>(&mount); object && *object)
+                stack.push(*object);
+            else if (const auto* name = std::get_if<LpcStringRef>(&mount); name && *name)
+                stack.push(*name);
+            else
+                throw std::runtime_error("Global mount descriptor is unbound");
             VM_DISPATCH();
         }
 

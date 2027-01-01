@@ -1461,6 +1461,26 @@ TEST(VMExecutorTest, MappingIndexRejectsInvalidBytecode) {
     }
 }
 
+TEST(VMExecutorTest, LoadingUnboundGlobalMountFails) {
+    auto fabric = std::make_shared<ManagedRuntime>();
+    LpcCompiler compiler;
+    compiler.use_fabric(fabric);
+    ASSERT_TRUE(compiler.parse("int main() { return 0; }"));
+    auto program = compiler.generate_code();
+    ASSERT_NE(program, nullptr);
+    const uint8_t bytecode[] = {F_LOAD_GLOBAL_MOUNT, 0};
+    lpcvm::Execution code(fabric);
+    code.with_execution_context(fabric, bytecode, sizeof(bytecode), program.get());
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    try {
+        code.execute(control, stack);
+        FAIL() << "Expected an unbound global mount error";
+    } catch (const std::runtime_error& error) {
+        EXPECT_STREQ(error.what(), "Global mount descriptor is unbound");
+    }
+}
+
 TEST(VMExecutorTest, CallsAllocateAndReuseLexicalMountFrames) {
     class GlobalModule : public NativeModule {
     public:
@@ -1494,7 +1514,7 @@ TEST(VMExecutorTest, CallsAllocateAndReuseLexicalMountFrames) {
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     EXPECT_EQ(program->num_mounts(), 2u);
-    EXPECT_EQ(lpcvm::ObjectHandle(program->get_mount(1)), global);
+    EXPECT_EQ(lpcvm::ObjectHandle(std::get<lpcvm::ObjectRef>(program->get_global_mount(1))), global);
     EXPECT_EQ(program->get_method(0).num_mounts, 1u);
     EXPECT_EQ(program->get_method(1).num_mounts, 3u);
     EXPECT_EQ(program->get_method(2).num_mounts, 2u);

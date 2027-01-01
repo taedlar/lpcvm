@@ -144,9 +144,11 @@ int example() { return Math::add(2, 3); }
 ```
 
 Before code generation, register the native module in the compiler's fabric.
-Code generation resolves each aliased global mount and stores a strong reference
-in the corresponding class slot. LPC objects and unresolved names are stored as names and resolved at execution time. `F_LOAD_GLOBAL_MOUNT` loads the retained object, so replacing
-or removing its registration does not change existing compiled programs.
+Each class-owned global mount slot holds either a strong native-module reference,
+a resolved resource name, or is empty. Code generation stores LPC objects and
+unresolved resources as names for resolution at execution time.
+`F_LOAD_GLOBAL_MOUNT` loads the slot's object or name; replacing or removing a
+retained native module's registration does not change existing compiled programs.
 The module's fabric must remain alive when calling it. Global and local aliases
 can be used in the same function; local aliases retain their dynamic lookup behavior.
 Global native mount bodies and `else` clauses are not supported.
