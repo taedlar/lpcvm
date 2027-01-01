@@ -105,7 +105,7 @@ TEST(DataStackTest, TemporaryGlobalStorePromotesAndRetainsValue) {
     lpcvm::Bytecode bgen(bytecode);
     bgen.emit(F_STORE_GLOBAL, 0).emit(F_RETURN, 1);
     lpcvm::Execution code(sandbox);
-    code.binding(sandbox, bytecode.data(), bytecode.size()).as_with(&state);
+    code.with_execution_context(sandbox, bytecode.data(), bytecode.size()).with_object_state(&state);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push_temp_string(std::string_view("a\0b", 3));
@@ -125,7 +125,7 @@ TEST(DataStackTest, TemporaryGlobalStoreRequiresFabric) {
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push_temp_string("temporary");
-    EXPECT_THROW(code.as_with(&state).execute(control, stack, 1), std::runtime_error);
+    EXPECT_THROW(code.with_object_state(&state).execute(control, stack, 1), std::runtime_error);
     EXPECT_TRUE(std::holds_alternative<std::monostate>(state[0]));
     EXPECT_EQ(stack.fetch_temp_string(0), "temporary");
 }

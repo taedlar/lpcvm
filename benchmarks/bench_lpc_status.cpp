@@ -122,7 +122,7 @@ void status_read(benchmark::State& state, bool use_method, bool local) {
             return;
         }
         entry.obj_ref_ = *object;
-        entry.as_with(lpc_object->state());
+        entry.with_object_state(lpc_object->state());
     }
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;

@@ -258,7 +258,7 @@ TEST(CodeGeneratorTest, LocalStringBufferEmission) {
             EXPECT_EQ(buffer_stores, !buffer ? 0u : finish_local ? 2u : 5u);
             EXPECT_EQ(local_stores, buffer ? 1u : 6u);
             ObjectState state(program->num_variables_inheriting());
-            code.as_with(&state);
+            code.with_object_state(&state);
             lpcvm::ReturnStack control;
             lpcvm::DataStack stack;
             ASSERT_EQ(code.execute(control, stack), 1);
@@ -576,7 +576,7 @@ TEST(LpcCompilerTest, ContainmentOperandEvaluationOrder) {
     lpcvm::Execution code(fabric);
     ASSERT_TRUE(program->lookup_method("f", &code));
     ObjectState state(program->num_variables_inheriting());
-    code.as_with(&state);
+    code.with_object_state(&state);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push(object_handle);
@@ -1770,7 +1770,7 @@ TEST(LpcCompilerTest, StringCompoundAssignmentToGlobal) {
     ASSERT_TRUE(prog->lookup_method("f", &entry));
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    ASSERT_EQ(entry.as_with(&state).execute(control, stack), 1);
+    ASSERT_EQ(entry.with_object_state(&state).execute(control, stack), 1);
     ASSERT_EQ(stack.size(), 1u);
     EXPECT_EQ(stack.fetch_temp_string(0), "ABABC");
     ASSERT_TRUE(std::holds_alternative<LpcStringRef>(state[0]));
@@ -1831,7 +1831,7 @@ TEST(LpcCompilerTest, AssignsStringConstantsToGlobalsAndReturnsThem) {
         ASSERT_TRUE(prog->lookup_method("set_message", &entry));
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
-        ASSERT_EQ(entry.as_with(&state).execute(control, stack), 1);
+        ASSERT_EQ(entry.with_object_state(&state).execute(control, stack), 1);
         ASSERT_EQ(stack.size(), 1u);
         ASSERT_TRUE(std::holds_alternative<LpcStringRef>(state[0]));
         EXPECT_EQ(std::get<LpcStringRef>(state[0]), std::get<LpcStringRef>(stack.top()));
@@ -2384,7 +2384,7 @@ TEST(LpcCompilerTest, ForeachEvaluatesCollectionOnce) {
     ASSERT_NE(program, nullptr);
     lpcvm::Execution code(std::make_shared<ManagedRuntime>());
     ObjectState state(program->num_variables_inheriting());
-    code.as_with(&state);
+    code.with_object_state(&state);
     ASSERT_TRUE(program->lookup_method("f", &code));
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
@@ -2887,7 +2887,7 @@ TEST(LpcCompilerTest, DestructUpdatesLvaluesAndRemovesObjects) {
         lpcvm::Execution code(caller);
         ASSERT_TRUE(program->lookup_method("f", &code));
         ObjectState state(program->num_variables_inheriting());
-        code.as_with(&state);
+        code.with_object_state(&state);
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         stack.push(int32_t{123});
@@ -3055,7 +3055,7 @@ TEST(LpcCompilerTest, ArrayAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
     lpcvm::Execution code(std::make_shared<ManagedRuntime>());
     ASSERT_TRUE(program->lookup_method("f", &code));
     ObjectState state(program->num_variables_inheriting());
-    code.as_with(&state);
+    code.with_object_state(&state);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     ASSERT_EQ(code.execute(control, stack), 1);
@@ -3173,7 +3173,7 @@ TEST(LpcCompilerTest, MappingAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
     lpcvm::Execution code(std::make_shared<ManagedRuntime>());
     ASSERT_TRUE(program->lookup_method("f", &code));
     ObjectState state(program->num_variables_inheriting());
-    code.as_with(&state);
+    code.with_object_state(&state);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     ASSERT_EQ(code.execute(control, stack), 1);

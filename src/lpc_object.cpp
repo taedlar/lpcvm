@@ -42,9 +42,9 @@ void LpcObject::initialize_declarations() {
         lpcvm::DataStack stack;
         lpcvm::ReturnStack control;
         lpcvm::Execution entry(retain_fabric());
-        entry.binding(retain_fabric(), program.bytecode() + initializer.bytecode_offset,
+        entry.with_execution_context(retain_fabric(), program.bytecode() + initializer.bytecode_offset,
                       initializer.bytecode_length, &program);
-        entry.as_with(state_.get(), base);
+        entry.with_object_state(state_.get(), base);
         entry.num_mounts_ = initializer.num_mounts;
         entry.obj_ref_ = self;
         if (entry.execute(control, stack) != 0 || stack.size() != 0 || control.size() != 0)

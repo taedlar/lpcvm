@@ -152,7 +152,7 @@ TEST(SandboxMaintenanceTest, ExecutorServicesSandboxRequest) {
     sandbox->request_maintenance();
     const uint8_t bytecode[] = {F_RETURN, 0};
     Execution code(sandbox);
-    code.binding(sandbox, bytecode, sizeof(bytecode));
+    code.with_execution_context(sandbox, bytecode, sizeof(bytecode));
     DataStack stack;
     ReturnStack control;
     EXPECT_EQ(code.execute(control, stack), 0);

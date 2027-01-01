@@ -377,7 +377,16 @@ struct Execution {
 
     std::size_t length() const { return (start_ && end_) ? (end_ - start_) : 0; }
 
-    Execution& binding(std::shared_ptr<FabricType> sb, const uint8_t* bytecode, std::size_t size, const ObjectClass* prog = nullptr) {
+    /**
+     * @brief Sets the execution context for the current execution.
+     *
+     * @param sb The fabric (sandbox) associated with the execution context.
+     * @param bytecode The pointer to the start of the bytecode segment.
+     * @param size The size of the bytecode segment.
+     * @param prog The object class associated with the bytecode.
+     * @return A reference to the current Execution object for chaining.
+     */
+    Execution& with_execution_context(std::shared_ptr<FabricType> sb, const uint8_t* bytecode, std::size_t size, const ObjectClass* prog = nullptr) {
         fabric_ = std::move(sb);
         start_ = bytecode;
         end_ = bytecode + size;
@@ -386,9 +395,25 @@ struct Execution {
         return *this;
     }
 
-    // Status instructions also require obj_ref_ to own this state.
-    Execution& as_with(ObjectState* self, std::size_t vbp = 0, std::size_t mbp = 0);
+    /**
+     * @brief Sets the object state for the execution context.
+     *
+     * @param self The object state to associate with the execution.
+     * @param vbp The variable base pointer within the object state.
+     * @param mbp The mount base pointer within the object state.
+     * @return A reference to the current Execution object for chaining.
+     */
+    Execution& with_object_state(ObjectState* self, std::size_t vbp = 0, std::size_t mbp = 0);
 
+    /**
+     * @brief Executes the bytecode within the current execution context.
+     *
+     * @param control The return stack for managing function calls.
+     * @param stack The data stack for managing operands and local variables.
+     * @param num_args The number of arguments passed to the function.
+     * @param has_keywords Indicates if the function call includes keyword arguments.
+     * @return An integer status code indicating the result of execution.
+     */
     int execute(ReturnStack& control, DataStack& stack, std::size_t num_args = 0,
                 bool has_keywords = false);
 

@@ -200,7 +200,7 @@ TEST(VMExecutorTest, StringAccumulatorRejectsInvalidOperandsWithoutConsumingThem
                 EXPECT_FALSE(std::get<LpcStringRef>(stack.top()));
             EXPECT_EQ(stack.fetch_temp_string(0), "seed");
             const uint8_t recovery[] = {F_LOAD_LOCAL, 0, F_STR_BEGIN, 0, F_STR_FINISH, 0, F_RETURN, 1};
-            code.binding(nullptr, recovery, sizeof(recovery));
+            code.with_execution_context(nullptr, recovery, sizeof(recovery));
             ASSERT_EQ(code.execute(control, stack, 3), 1);
             EXPECT_EQ(stack.fetch_temp_string(0), "seed");
         }
@@ -337,7 +337,7 @@ TEST(VMExecutorTest, LocalBufferOperandsAndFallbacks) {
         .emit(F_RETURN, 1);
     lpcvm::Execution code(bytecode.data(), bytecode.size());
     code.fabric_ = runtime;
-    code.as_with(&state);
+    code.with_object_state(&state);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push_temp_string("ab");

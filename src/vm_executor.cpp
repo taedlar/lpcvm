@@ -217,7 +217,7 @@ static LpcMappingRef exception_mapping(ManagedRuntime& fabric, const ObjectClass
     }
 }
 
-lpcvm::Execution& lpcvm::Execution::as_with(ObjectState* self, std::size_t vbp, std::size_t mbp) {
+lpcvm::Execution& lpcvm::Execution::with_object_state(ObjectState* self, std::size_t vbp, std::size_t mbp) {
     self_ = self;
     var0_ = vbp;
     mnt0_ = mbp;
