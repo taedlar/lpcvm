@@ -354,8 +354,8 @@ TEST_F(NativeCallTest, VariableInitializerSupportsCatchLocalsAndMounts) {
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     auto object = lpcvm::create_shared<LpcObject>(fabric, program);
-    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>((*object->state())[0]));
-    EXPECT_EQ(std::get<uint32_t>((*object->state())[1]), 17u);
+    EXPECT_TRUE(std::holds_alternative<LpcMappingRef>(object->variable_at(0).value));
+    EXPECT_EQ(std::get<uint32_t>(object->variable_at(1).value), 17u);
 }
 
 TEST_F(NativeCallTest, CallsRegisteredModuleThroughDynamicLocalMount) {

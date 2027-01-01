@@ -4,9 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 #include "vm_object.hpp"
 #include "vm_svalue.hpp"
@@ -22,45 +20,39 @@ struct ObjectStateLayout {
 
 class ObjectState {
 public:
-    explicit ObjectState(std::size_t num_vars) : logical_size_(num_vars), variables_(num_vars) {}
-    explicit ObjectState(std::shared_ptr<const ObjectStateLayout> layout)
-        : logical_size_(layout ? layout->slots.size() : throw std::invalid_argument("State layout is null")),
-          layout_(layout->num_statuses ? std::move(layout) : nullptr),
-          variables_(layout_ ? layout_->num_values : logical_size_) {}
     ~ObjectState() = default;
 
-    SValue& operator[](std::size_t index) {
-        return variables_[value_index(index)];
+private:
+    friend class LpcObject;
+    explicit ObjectState(const ObjectStateLayout& layout) : variables_(layout.num_values) {}
+
+    lpcvm::svalue_t& variable_at(const ObjectStateLayout& layout, std::size_t index) {
+        return variables_[value_index(layout, index)];
     }
 
-    const SValue& operator[](std::size_t index) const {
-        return variables_[value_index(index)];
+    const lpcvm::svalue_t& variable_at(const ObjectStateLayout& layout, std::size_t index) const {
+        return variables_[value_index(layout, index)];
     }
 
-    std::size_t status_index(std::size_t index) const {
-        if (index >= logical_size_)
+    std::size_t status_index(const ObjectStateLayout& layout, std::size_t index) const {
+        if (index >= layout.slots.size())
             throw std::out_of_range("Status index out of range");
-        if (!layout_)
-            return index;
-        const auto slot = layout_->slots[index];
+        const auto slot = layout.slots[index];
         if (!(slot & ObjectStateLayout::status_marker) || slot == ObjectStateLayout::unassigned)
             throw std::runtime_error("Variable is not a status slot");
         return slot & ~ObjectStateLayout::status_marker;
     }
 
-private:
-    std::size_t value_index(std::size_t index) const {
-        if (index >= logical_size_)
+    std::size_t value_index(const ObjectStateLayout& layout, std::size_t index) const {
+        if (index >= layout.slots.size())
             throw std::out_of_range("Variable index out of range");
-        if (!layout_)
+        if (!layout.num_statuses)
             return index;
-        const auto slot = layout_->slots[index];
+        const auto slot = layout.slots[index];
         if (slot & ObjectStateLayout::status_marker)
             throw std::runtime_error("Status is not a variable slot");
         return slot;
     }
 
-    std::size_t logical_size_;
-    std::shared_ptr<const ObjectStateLayout> layout_;
-    std::vector<SValue> variables_;
+    std::vector<lpcvm::svalue_t> variables_;
 };

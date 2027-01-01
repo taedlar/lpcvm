@@ -117,12 +117,11 @@ void status_read(benchmark::State& state, bool use_method, bool local) {
     if (local) {
         auto object = target.lock();
         auto* lpc_object = object ? dynamic_cast<LpcObject*>(&**object) : nullptr;
-        if (!lpc_object || !lpc_object->state()) {
+        if (!lpc_object || !lpc_object->program()) {
             state.SkipWithError("Cannot create local status benchmark object");
             return;
         }
-        entry.obj_ref_ = *object;
-        entry.with_object_state(lpc_object->state());
+        entry.with_object(object->dynamic_pointer_cast<LpcObject>());
     }
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #include "config.hpp"
 #include "code_generator.hpp"
+#include "object_class.hpp"
 #include "object_state.hpp"
 #include "vm_executor.hpp"
 #include "vm_sandbox.hpp"
@@ -100,24 +101,24 @@ TEST(DataStackTest, TemporaryLocalCopySurvivesFrameCleanup) {
 
 TEST(DataStackTest, TemporaryGlobalStorePromotesAndRetainsValue) {
     auto sandbox = std::make_shared<lpcvm::Sandbox>("/mudlib");
-    ObjectState state(1);
+    auto object = lpcvm::create_shared<LpcObject>(sandbox, std::make_shared<ObjectClass>(1));
     std::vector<uint8_t> bytecode;
     lpcvm::Bytecode bgen(bytecode);
     bgen.emit(F_STORE_GLOBAL, 0).emit(F_RETURN, 1);
     lpcvm::Execution code(sandbox);
-    code.with_execution_context(sandbox, bytecode.data(), bytecode.size()).with_object_state(&state);
+    code.with_execution_context(sandbox, bytecode.data(), bytecode.size()).with_object(object);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push_temp_string(std::string_view("a\0b", 3));
     ASSERT_EQ(code.execute(control, stack, 1), 1);
-    ASSERT_TRUE(std::holds_alternative<LpcStringRef>(state[0]));
+    ASSERT_TRUE(std::holds_alternative<LpcStringRef>(object->variable_at(0).value));
     EXPECT_EQ(stack.fetch_temp_string(0), std::string_view("a\0b", 3));
     stack.pop();
-    EXPECT_EQ(std::get<LpcStringRef>(state[0])->view(), std::string_view("a\0b", 3));
+    EXPECT_EQ(std::get<LpcStringRef>(object->variable_at(0).value)->view(), std::string_view("a\0b", 3));
 }
 
 TEST(DataStackTest, TemporaryGlobalStoreRequiresFabric) {
-    ObjectState state(1);
+    auto object = lpcvm::create_shared<LpcObject>(nullptr, std::make_shared<ObjectClass>(1));
     std::vector<uint8_t> bytecode;
     lpcvm::Bytecode bgen(bytecode);
     bgen.emit(F_STORE_GLOBAL, 0).emit(F_RETURN, 1);
@@ -125,8 +126,8 @@ TEST(DataStackTest, TemporaryGlobalStoreRequiresFabric) {
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push_temp_string("temporary");
-    EXPECT_THROW(code.with_object_state(&state).execute(control, stack, 1), std::runtime_error);
-    EXPECT_TRUE(std::holds_alternative<std::monostate>(state[0]));
+    EXPECT_THROW(code.with_object(object).execute(control, stack, 1), std::runtime_error);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(object->variable_at(0).value));
     EXPECT_EQ(stack.fetch_temp_string(0), "temporary");
 }
 

@@ -257,8 +257,8 @@ TEST(CodeGeneratorTest, LocalStringBufferEmission) {
             EXPECT_EQ(buffer_finishes, finish_local ? 3u : 0u);
             EXPECT_EQ(buffer_stores, !buffer ? 0u : finish_local ? 2u : 5u);
             EXPECT_EQ(local_stores, buffer ? 1u : 6u);
-            ObjectState state(program->num_variables_inheriting());
-            code.with_object_state(&state);
+            auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
+            code.with_object(receiver);
             lpcvm::ReturnStack control;
             lpcvm::DataStack stack;
             ASSERT_EQ(code.execute(control, stack), 1);
@@ -575,8 +575,8 @@ TEST(LpcCompilerTest, ContainmentOperandEvaluationOrder) {
     const lpcvm::ObjectHandle object_handle(object), environment_handle(environment);
     lpcvm::Execution code(fabric);
     ASSERT_TRUE(program->lookup_method("f", &code));
-    ObjectState state(program->num_variables_inheriting());
-    code.with_object_state(&state);
+    auto receiver = lpcvm::create_shared<LpcObject>(fabric, program);
+    code.with_object(receiver);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push(object_handle);
@@ -949,25 +949,26 @@ TEST_F(InheritanceTest, PathBindingsSurviveCopiesAndLaterDirectInheritance) {
     auto copy = std::make_shared<ObjectClass>(*program);
     auto added = compile("X", "int f() { return 9; }");
     ASSERT_TRUE(added);
-    program->inherit_from(added);
-    ASSERT_EQ(program->num_inherits(), 2u);
+    EXPECT_THROW(program->inherit_from(added), std::runtime_error);
+    copy->inherit_from(added);
+    ASSERT_EQ(copy->num_inherits(), 2u);
     EXPECT_EQ(program->get_inherit(0).parent, middle);
-    EXPECT_EQ(program->get_inherit(1).parent, added);
-    EXPECT_EQ(program->num_variables_inheriting(), 3u);
-    EXPECT_EQ(program->state_layout()->num_statuses, 2u);
-    EXPECT_EQ(program->lookup_status("enabled"), 2u);
+    EXPECT_EQ(copy->get_inherit(1).parent, added);
+    EXPECT_EQ(copy->num_variables_inheriting(), 3u);
+    EXPECT_EQ(copy->state_layout()->num_statuses, 2u);
+    EXPECT_EQ(copy->lookup_status("enabled"), 2u);
     ObjectClass::ResolvedMethod selected;
-    ASSERT_TRUE(program->resolve_method("f", selected, true, 1));
+    ASSERT_TRUE(copy->resolve_method("f", selected, true, 1));
     EXPECT_EQ(selected.program, added.get());
     EXPECT_THROW(added->inherit_from(program), std::runtime_error);
     EXPECT_EQ(call("D", "bound"), 3);
-    EXPECT_EQ(call("D", "dynamic"), 9);
+    EXPECT_EQ(call("D", "dynamic"), 1);
 
-    ASSERT_EQ(copy->num_inherits(), 1u);
+    ASSERT_EQ(copy->num_inherits(), 2u);
     LpcObject::create(fabric, "Copy", copy);
     EXPECT_EQ(call("Copy", "bound"), 3);
-    EXPECT_EQ(call("Copy", "dynamic"), 1);
-    middle->inherit_from(added);
+    EXPECT_EQ(call("Copy", "dynamic"), 9);
+    EXPECT_THROW(middle->inherit_from(added), std::runtime_error);
     EXPECT_EQ(call("Copy", "bound"), 3);
     EXPECT_EQ(call("Copy", "dynamic"), 9);
 }
@@ -978,7 +979,7 @@ TEST_F(InheritanceTest, RetainedPathsPreventOwnershipCyclesAfterAncestorReplacem
     auto child = compile("D", "inherit \"B\"; int run() { return f(); }");
     ASSERT_TRUE(ancestor && middle && child);
 
-    *middle = ObjectClass();
+    EXPECT_THROW(*middle = ObjectClass(), std::runtime_error);
     EXPECT_EQ(call("D", "run"), 4);
     EXPECT_THROW(ancestor->inherit_from(child), std::runtime_error);
 }
@@ -1765,16 +1766,16 @@ TEST(LpcCompilerTest, StringCompoundAssignmentToGlobal) {
     )"));
     auto prog = compiler.generate_code();
     ASSERT_NE(prog, nullptr);
-    ObjectState state(1);
+    auto receiver = lpcvm::create_shared<LpcObject>(runtime, prog);
     lpcvm::Execution entry(runtime);
     ASSERT_TRUE(prog->lookup_method("f", &entry));
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    ASSERT_EQ(entry.with_object_state(&state).execute(control, stack), 1);
+    ASSERT_EQ(entry.with_object(receiver).execute(control, stack), 1);
     ASSERT_EQ(stack.size(), 1u);
     EXPECT_EQ(stack.fetch_temp_string(0), "ABABC");
-    ASSERT_TRUE(std::holds_alternative<LpcStringRef>(state[0]));
-    EXPECT_EQ(std::get<LpcStringRef>(state[0])->view(), "ABC");
+    ASSERT_TRUE(std::holds_alternative<LpcStringRef>(receiver->variable_at(0).value));
+    EXPECT_EQ(std::get<LpcStringRef>(receiver->variable_at(0).value)->view(), "ABC");
 }
 
 TEST(LpcCompilerTest, StringConstantsSurviveProgramAndRuntimeDestruction) {
@@ -1813,7 +1814,7 @@ TEST(LpcCompilerTest, StringConstantsSurviveProgramAndRuntimeDestruction) {
 
 TEST(LpcCompilerTest, AssignsStringConstantsToGlobalsAndReturnsThem) {
     auto runtime = std::make_shared<ManagedRuntime>();
-    ObjectState state(1);
+    LpcObjectRef receiver;
     {
         LpcCompiler compiler;
         compiler.use_fabric(runtime);
@@ -1827,19 +1828,20 @@ TEST(LpcCompilerTest, AssignsStringConstantsToGlobalsAndReturnsThem) {
         )"));
         auto prog = compiler.generate_code();
         ASSERT_NE(prog, nullptr);
+        receiver = lpcvm::create_shared<LpcObject>(runtime, prog);
         lpcvm::Execution entry(runtime);
         ASSERT_TRUE(prog->lookup_method("set_message", &entry));
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
-        ASSERT_EQ(entry.with_object_state(&state).execute(control, stack), 1);
+        ASSERT_EQ(entry.with_object(receiver).execute(control, stack), 1);
         ASSERT_EQ(stack.size(), 1u);
-        ASSERT_TRUE(std::holds_alternative<LpcStringRef>(state[0]));
-        EXPECT_EQ(std::get<LpcStringRef>(state[0]), std::get<LpcStringRef>(stack.top()));
+        ASSERT_TRUE(std::holds_alternative<LpcStringRef>(receiver->variable_at(0).value));
+        EXPECT_EQ(std::get<LpcStringRef>(receiver->variable_at(0).value), std::get<LpcStringRef>(stack.top()));
     }
-    EXPECT_EQ(std::get<LpcStringRef>(state[0])->view(), "hello");
-    EXPECT_GT(runtime->sweep_shared_strings(), 0u);
-    EXPECT_EQ(std::get<LpcStringRef>(state[0])->view(), "hello");
-    state[0] = std::monostate{};
+    EXPECT_EQ(std::get<LpcStringRef>(receiver->variable_at(0).value)->view(), "hello");
+    runtime->sweep_shared_strings();
+    EXPECT_EQ(std::get<LpcStringRef>(receiver->variable_at(0).value)->view(), "hello");
+    receiver.reset();
     EXPECT_GT(runtime->sweep_shared_strings(), 0u);
     EXPECT_EQ(runtime->shared_string_allocation_size(), 0u);
 }
@@ -1946,8 +1948,7 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
         SCOPED_TRACE(method);
         lpcvm::Execution code(caller_fabric);
         ASSERT_TRUE(program->lookup_method(method, &code));
-        code.obj_ref_ = caller;
-        code.self_ = caller->state();
+        code.with_object(caller);
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         stack.push(int32_t{99});
@@ -1957,7 +1958,6 @@ TEST(LpcCompilerTest, ArrowCallsRestoreCallerAndNormalizeResults) {
         EXPECT_EQ(std::get<int32_t>(stack[0]), 99);
         EXPECT_TRUE(control.empty());
         EXPECT_EQ(code.prog_, program.get());
-        EXPECT_EQ(code.self_, caller->state());
         EXPECT_EQ(code.fabric_, caller_fabric);
         EXPECT_EQ(code.obj_ref_, lpcvm::ObjectRef(caller));
         if (std::string_view(method) == "run")
@@ -1998,7 +1998,7 @@ TEST(LpcCompilerTest, CachedInheritedRemoteCallsUseReceiverStateAndKeywords) {
     child->inherit_from(middle);
     auto first = lpcvm::create_shared<LpcObject>(target_fabric, child);
     auto second = lpcvm::create_shared<LpcObject>(target_fabric, child);
-    (*second->state())[5] = uint32_t{50};
+    second->variable_at(5).value = uint32_t{50};
 
     LpcCompiler caller_compiler;
     caller_compiler.use_fabric(caller_fabric);
@@ -2383,8 +2383,8 @@ TEST(LpcCompilerTest, ForeachEvaluatesCollectionOnce) {
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
     lpcvm::Execution code(std::make_shared<ManagedRuntime>());
-    ObjectState state(program->num_variables_inheriting());
-    code.with_object_state(&state);
+    auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
+    code.with_object(receiver);
     ASSERT_TRUE(program->lookup_method("f", &code));
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
@@ -2886,8 +2886,8 @@ TEST(LpcCompilerTest, DestructUpdatesLvaluesAndRemovesObjects) {
         ASSERT_TRUE(retained);
         lpcvm::Execution code(caller);
         ASSERT_TRUE(program->lookup_method("f", &code));
-        ObjectState state(program->num_variables_inheriting());
-        code.with_object_state(&state);
+        auto receiver = lpcvm::create_shared<LpcObject>(caller, program);
+        code.with_object(receiver);
         lpcvm::ReturnStack control;
         lpcvm::DataStack stack;
         stack.push(int32_t{123});
@@ -3054,8 +3054,8 @@ TEST(LpcCompilerTest, ArrayAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
     auto program = compiler.generate_code();
     lpcvm::Execution code(std::make_shared<ManagedRuntime>());
     ASSERT_TRUE(program->lookup_method("f", &code));
-    ObjectState state(program->num_variables_inheriting());
-    code.with_object_state(&state);
+    auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
+    code.with_object(receiver);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     ASSERT_EQ(code.execute(control, stack), 1);
@@ -3172,8 +3172,8 @@ TEST(LpcCompilerTest, MappingAssignmentEvaluatesFunctionTargetOnceAfterRhs) {
     auto program = compiler.generate_code();
     lpcvm::Execution code(std::make_shared<ManagedRuntime>());
     ASSERT_TRUE(program->lookup_method("f", &code));
-    ObjectState state(program->num_variables_inheriting());
-    code.with_object_state(&state);
+    auto receiver = lpcvm::create_shared<LpcObject>(code.fabric_, program);
+    code.with_object(receiver);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     ASSERT_EQ(code.execute(control, stack), 1);

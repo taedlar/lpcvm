@@ -111,13 +111,13 @@ std::optional<bool> detail::query_object_status(const ObjectRef& object, void* m
     if (const auto provided = fabric->query_object_status(object, *identity))
         return provided;
     if (auto* lpc_object = dynamic_cast<LpcObject*>(&*object);
-        lpc_object && lpc_object->program_ptr() && lpc_object->state()) {
+        lpc_object && lpc_object->program_ptr()) {
         const auto* receiver = lpc_object->program_ptr();
         const auto index = fabric->lookup_lpc_status(*receiver, identity->view());
         if (!index)
             return std::nullopt;
         bool value = false;
-        detail::apply_object_status(value, object, lpc_object->state()->status_index(*index));
+        detail::apply_object_status(value, object, lpc_object->status_index(*index));
         return value;
     }
     return object->query_status(&*identity);

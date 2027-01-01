@@ -235,17 +235,23 @@ reference. `with_execution_context(fabric, bytecode, size, program)` replaces bo
 and bytecode binding.
 
 `LpcObject` holds a weak fabric reference to avoid ownership cycles with the
-runtime's object table. `retain_fabric()` locks that reference; object-backed
-executions acquire it automatically, even for objects without a program or state.
+runtime's object table. `retain_fabric()` locks that reference; an execution
+constructed from an object acquires it even for objects without a program or state.
 Stack-owned runtimes remain supported for file and string services, but cannot be
 passed to the object factory.
 
-Each object uniquely owns its `ObjectState`; `state()` returns a borrowed pointer
-that remains valid while the object lives. State has no fabric reference.
-`with_object_state(&state)` binds the state without changing the execution's fabric.
-Statuses are stored on the object, not in `ObjectState`: executing status
-instructions requires `obj_ref_` to retain the LPC object that owns the bound
-state. Standalone states remain usable for ordinary variable instructions.
+Each LPC object uniquely owns its state and retains the class defining its
+layout. Access to value and status slots goes through the object. An instance
+creation attempt freezes its class and inherited class graph, even if a later
+initializer fails; inheritance or class replacement then requires a new class
+generation. The fabric's object table does not determine the class/state
+association. Class graph mutation must not run concurrently with instantiation
+or other class access.
+
+`with_object(object)` binds and retains an LPC receiver without changing the
+execution's fabric or the resolved variable base. Both variable and status
+instructions require a receiver with a program. Status bits are stored on the
+object, separately from its ordinary values.
 
 String literals emit `F_CONST_STR`, which loads an owning string from the
 constant pool without requiring an execution fabric. Storing a temporary string
@@ -254,8 +260,8 @@ Owning strings remain valid after the execution, program, or fabric is destroyed
 
 ```cpp
 auto fabric = std::make_shared<ManagedRuntime>(); // A shared Sandbox also works.
-ObjectState state(program->num_variables_inheriting());
+auto object = lpcvm::create_shared<LpcObject>(fabric, program);
 lpcvm::Execution entry(fabric);
 if (program->lookup_method("set_message", &entry))
-    entry.with_object_state(&state).execute(control, stack);
+    entry.with_object(object).execute(control, stack);
 ```

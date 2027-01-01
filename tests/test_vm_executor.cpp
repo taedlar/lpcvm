@@ -239,7 +239,7 @@ TEST(VMExecutorTest, DefaultExecutionIsEmpty) {
     lpcvm::Execution code;
     EXPECT_EQ(code.length(), 0u);
     EXPECT_EQ(code.prog_, nullptr);
-    EXPECT_EQ(code.self_, nullptr);
+    EXPECT_FALSE(code.obj_ref_);
     EXPECT_EQ(code.var0_, 0u);
     EXPECT_FALSE(code.fabric_);
     lpcvm::ReturnStack control;
@@ -396,19 +396,23 @@ TEST(VMExecutorTest, BindingReplacesAndRetainsFabric) {
     EXPECT_TRUE(lifetime.expired());
 }
 
-TEST(VMExecutorTest, StateBindingPreservesExecutionFabric) {
+TEST(VMExecutorTest, ObjectBindingPreservesExecutionFabric) {
     auto fabric = std::make_shared<ManagedRuntime>();
     std::weak_ptr<ManagedRuntime> lifetime = fabric;
-    ObjectState state(1);
+    auto object = lpcvm::create_shared<LpcObject>(fabric, std::make_shared<ObjectClass>(1));
+    lpcvm::ObjectHandle object_lifetime(object);
     {
         lpcvm::Execution code(fabric);
-        EXPECT_EQ(&code.with_object_state(&state, 1), &code);
+        EXPECT_EQ(&code.with_object(object, 1), &code);
         EXPECT_EQ(code.fabric_, fabric);
-        EXPECT_EQ(code.self_, &state);
+        EXPECT_EQ(code.obj_ref_, lpcvm::ObjectRef(object));
         EXPECT_EQ(code.var0_, 1u);
+        object.reset();
+        EXPECT_FALSE(object_lifetime.expired());
         fabric.reset();
         EXPECT_FALSE(lifetime.expired());
-        code.with_object_state(nullptr);
+        code.with_object({});
+        EXPECT_TRUE(object_lifetime.expired());
         EXPECT_EQ(code.fabric_, lifetime.lock());
     }
     EXPECT_TRUE(lifetime.expired());
@@ -423,7 +427,7 @@ TEST(VMExecutorTest, ExpiredObjectFabricDoesNotRetainFabric) {
     const uint8_t bytecode[] = {F_RETURN, 0};
     lpcvm::Execution code(bytecode, sizeof(bytecode), 0, object);
     EXPECT_FALSE(code.fabric_);
-    EXPECT_EQ(code.self_, object->state());
+    EXPECT_EQ(code.obj_ref_, lpcvm::ObjectRef(object));
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     EXPECT_EQ(code.execute(control, stack), 0);
@@ -445,8 +449,10 @@ TEST(VMExecutorTest, ObjectExecutionRetainsFabricWithoutOwnershipCycle) {
         lpcvm::DataStack stack;
         stack.push_temp_string("retained");
         ASSERT_EQ(code.execute(control, stack, 1), 1);
-        ASSERT_TRUE(std::holds_alternative<LpcStringRef>((*code.self_)[0]));
-        EXPECT_EQ(std::get<LpcStringRef>((*code.self_)[0])->view(), "retained");
+        auto* object = dynamic_cast<LpcObject*>(&*code.obj_ref_);
+        ASSERT_NE(object, nullptr);
+        ASSERT_TRUE(std::holds_alternative<LpcStringRef>(object->variable_at(0).value));
+        EXPECT_EQ(std::get<LpcStringRef>(object->variable_at(0).value)->view(), "retained");
     }
     EXPECT_TRUE(lifetime.expired());
     EXPECT_TRUE(handle.expired());
@@ -456,12 +462,14 @@ TEST(VMExecutorTest, ObjectWithoutStateCanRetainFabric) {
     auto fabric = std::make_shared<ManagedRuntime>();
     std::weak_ptr<ManagedRuntime> lifetime = fabric;
     auto object = lpcvm::create_shared<LpcObject>(fabric, nullptr);
-    ASSERT_EQ(object->state(), nullptr);
+    ASSERT_EQ(object->program(), nullptr);
+    EXPECT_THROW(object->variable_at(0), std::runtime_error);
+    EXPECT_THROW(object->status_index(0), std::runtime_error);
     const uint8_t bytecode[] = {F_RETURN, 0};
     {
         lpcvm::Execution code(bytecode, sizeof(bytecode), 0, object);
         ASSERT_EQ(code.fabric_, fabric);
-        EXPECT_EQ(code.self_, nullptr);
+        EXPECT_EQ(code.obj_ref_, lpcvm::ObjectRef(object));
         fabric.reset();
         EXPECT_FALSE(lifetime.expired());
     }
@@ -597,8 +605,8 @@ TEST(VMExecutorTest, GlobalAccessErrorPreservesTypeAndSourceLocation) {
     ASSERT_NE(object, nullptr);
     lpcvm::Execution code;
     ASSERT_TRUE(object->lookup_method("read", &code));
-    ObjectState state(0);
-    code.with_object_state(&state);
+    auto receiver = lpcvm::create_shared<LpcObject>(nullptr, std::make_shared<ObjectClass>());
+    code.with_object(receiver);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     try {
@@ -781,7 +789,6 @@ TEST(VMExecutorTest, RemoteCallReturnsToHostBytecodeWithoutAnObject) {
             EXPECT_TRUE(std::holds_alternative<std::monostate>(stack.top()));
         EXPECT_TRUE(control.empty());
         EXPECT_EQ(code.prog_, nullptr);
-        EXPECT_EQ(code.self_, nullptr);
         EXPECT_FALSE(code.fabric_);
         EXPECT_FALSE(code.obj_ref_);
     }
@@ -822,9 +829,9 @@ TEST(VMExecutorTest, RemoteMethodCacheInvalidatesAndDoesNotRetainPrograms) {
         EXPECT_THROW(call(target, "missing"), std::runtime_error);
     }
 
-    *parent = *replacement;
-    EXPECT_EQ(call(target, "value"), 2u);
-    EXPECT_EQ(call(target, "missing"), 3u);
+    EXPECT_THROW(*parent = *replacement, std::runtime_error);
+    EXPECT_EQ(call(target, "value"), 1u);
+    EXPECT_EQ(call(other, "missing"), 3u);
     std::weak_ptr<ObjectClass> parent_lifetime = parent;
     std::weak_ptr<ObjectClass> child_lifetime = child;
     target.reset();
@@ -1096,7 +1103,7 @@ TEST(VMExecutorTest, StoreGlobal) {
     ConstTable consts(fabric);
     auto c1 = consts.find_or_add(int32_t{123});
     ObjectClass prog(0, &consts);
-    ObjectState this_obj(1);
+    auto this_obj = lpcvm::create_shared<LpcObject>(nullptr, std::make_shared<ObjectClass>(1));
 
     std::vector<uint8_t> bytecode;
     lpcvm::Bytecode bgen(bytecode);
@@ -1108,15 +1115,15 @@ TEST(VMExecutorTest, StoreGlobal) {
 
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    EXPECT_NO_THROW(code.with_object_state(&this_obj).execute(control, stack));
+    EXPECT_NO_THROW(code.with_object(this_obj).execute(control, stack));
     EXPECT_EQ(stack.size(), 0);
-    EXPECT_TRUE(this_obj[0].index() != std::variant_npos);
-    ASSERT_TRUE(std::holds_alternative<int32_t>(this_obj[0]));
-    EXPECT_EQ(std::get<int32_t>(this_obj[0]), 123);
+    EXPECT_TRUE(this_obj->variable_at(0).value.index() != std::variant_npos);
+    ASSERT_TRUE(std::holds_alternative<int32_t>(this_obj->variable_at(0).value));
+    EXPECT_EQ(std::get<int32_t>(this_obj->variable_at(0).value), 123);
 }
 
 TEST(VMExecutorTest, StoreGlobalStringRetainsOwnershipAfterExecution) {
-    ObjectState this_obj(1);
+    auto this_obj = lpcvm::create_shared<LpcObject>(nullptr, std::make_shared<ObjectClass>(1));
     lpcvm::Sandbox sandbox("/mudlib");
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
@@ -1128,26 +1135,26 @@ TEST(VMExecutorTest, StoreGlobalStringRetainsOwnershipAfterExecution) {
         lpcvm::Bytecode bgen(bytecode);
         bgen.emit(F_STORE_GLOBAL, 0).emit(F_RETURN, 1);
         lpcvm::Execution code(bytecode.data(), bytecode.size());
-        ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack, 1), 1);
+        ASSERT_EQ(code.with_object(this_obj).execute(control, stack, 1), 1);
         ASSERT_EQ(stack.size(), 1u);
-        ASSERT_TRUE(std::holds_alternative<LpcStringRef>(this_obj[0]));
+        ASSERT_TRUE(std::holds_alternative<LpcStringRef>(this_obj->variable_at(0).value));
         ASSERT_TRUE(std::holds_alternative<LpcStringRef>(stack.top()));
-        EXPECT_EQ(std::get<LpcStringRef>(this_obj[0]), std::get<LpcStringRef>(stack.top()));
-        EXPECT_EQ(std::get<LpcStringRef>(this_obj[0]).use_count(), 3u);
+        EXPECT_EQ(std::get<LpcStringRef>(this_obj->variable_at(0).value), std::get<LpcStringRef>(stack.top()));
+        EXPECT_EQ(std::get<LpcStringRef>(this_obj->variable_at(0).value).use_count(), 3u);
     }
 
     stack.pop_n(1);
     EXPECT_EQ(sandbox.sweep_shared_strings(), 0u);
-    EXPECT_EQ(std::get<LpcStringRef>(this_obj[0])->view(), text);
-    EXPECT_EQ(std::get<LpcStringRef>(this_obj[0]).use_count(), 2u);
+    EXPECT_EQ(std::get<LpcStringRef>(this_obj->variable_at(0).value)->view(), text);
+    EXPECT_EQ(std::get<LpcStringRef>(this_obj->variable_at(0).value).use_count(), 2u);
 
     std::vector<uint8_t> bytecode;
     lpcvm::Bytecode bgen(bytecode);
     bgen.emit(F_LOAD_GLOBAL, 0).emit(F_RETURN, 1);
     lpcvm::Execution code(bytecode.data(), bytecode.size());
-    ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack), 1);
-    EXPECT_EQ(std::get<LpcStringRef>(stack.top()), std::get<LpcStringRef>(this_obj[0]));
-    this_obj[0] = std::monostate{};
+    ASSERT_EQ(code.with_object(this_obj).execute(control, stack), 1);
+    EXPECT_EQ(std::get<LpcStringRef>(stack.top()), std::get<LpcStringRef>(this_obj->variable_at(0).value));
+    this_obj->variable_at(0).value = std::monostate{};
     EXPECT_EQ(sandbox.sweep_shared_strings(), 0u);
     EXPECT_EQ(std::get<LpcStringRef>(stack.top())->view(), text);
     stack.pop_n(1);
@@ -1156,7 +1163,7 @@ TEST(VMExecutorTest, StoreGlobalStringRetainsOwnershipAfterExecution) {
 }
 
 TEST(VMExecutorTest, StoreGlobalStringReassignmentReleasesPreviousValue) {
-    ObjectState this_obj(1);
+    auto this_obj = lpcvm::create_shared<LpcObject>(nullptr, std::make_shared<ObjectClass>(1));
     lpcvm::Sandbox sandbox("/mudlib");
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
@@ -1166,25 +1173,25 @@ TEST(VMExecutorTest, StoreGlobalStringReassignmentReleasesPreviousValue) {
     lpcvm::Execution code(bytecode.data(), bytecode.size());
 
     stack.push(sandbox.make_shared_string("first"));
-    ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack, 1), 0);
+    ASSERT_EQ(code.with_object(this_obj).execute(control, stack, 1), 0);
     ASSERT_TRUE(stack.empty());
     const auto first_bytes = sandbox.shared_string_allocation_size();
 
     // Reassign the same shared string without losing or leaking ownership.
-    stack.push(this_obj[0]);
-    ASSERT_EQ(code.with_object_state(&this_obj).execute(control, stack, 1), 0);
-    EXPECT_EQ(std::get<LpcStringRef>(this_obj[0]).use_count(), 2u);
+    stack.push(this_obj->variable_at(0).value);
+    ASSERT_EQ(code.with_object(this_obj).execute(control, stack, 1), 0);
+    EXPECT_EQ(std::get<LpcStringRef>(this_obj->variable_at(0).value).use_count(), 2u);
     EXPECT_EQ(sandbox.sweep_shared_strings(), 0u);
 
     stack.push(sandbox.make_shared_string("second"));
     ASSERT_EQ(code.execute(control, stack, 1), 0);
-    EXPECT_EQ(std::get<LpcStringRef>(this_obj[0])->view(), "second");
+    EXPECT_EQ(std::get<LpcStringRef>(this_obj->variable_at(0).value)->view(), "second");
     EXPECT_EQ(sandbox.sweep_shared_strings(), first_bytes);
     const auto second_bytes = sandbox.shared_string_allocation_size();
 
     stack.push(int32_t{42});
     ASSERT_EQ(code.execute(control, stack, 1), 0);
-    EXPECT_EQ(std::get<int32_t>(this_obj[0]), 42);
+    EXPECT_EQ(std::get<int32_t>(this_obj->variable_at(0).value), 42);
     EXPECT_EQ(sandbox.sweep_shared_strings(), second_bytes);
     EXPECT_EQ(sandbox.shared_string_allocation_size(), 0u);
 }
@@ -1193,8 +1200,8 @@ TEST(VMExecutorTest, LoadGlobal) {
     ManagedRuntime fabric;
     ConstTable consts(fabric);
     ObjectClass prog(0, &consts);
-    ObjectState this_obj(1);
-    this_obj[0] = SValue(int32_t{123});
+    auto this_obj = lpcvm::create_shared<LpcObject>(nullptr, std::make_shared<ObjectClass>(1));
+    this_obj->variable_at(0).value = int32_t{123};
 
     std::vector<uint8_t> bytecode;
     lpcvm::Bytecode bgen(bytecode);
@@ -1204,7 +1211,7 @@ TEST(VMExecutorTest, LoadGlobal) {
 
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
-    EXPECT_EQ(code.with_object_state(&this_obj).execute(control, stack), 1);
+    EXPECT_EQ(code.with_object(this_obj).execute(control, stack), 1);
     ASSERT_EQ(stack.size(), 1);
     auto res = stack.pop();
     ASSERT_TRUE(std::holds_alternative<int32_t>(res));

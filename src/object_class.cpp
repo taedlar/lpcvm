@@ -10,6 +10,7 @@
 #include <iterator>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
 
 namespace {
@@ -17,6 +18,7 @@ namespace {
 std::atomic<uint64_t> current_layout_epoch{1};
 // Never reuse a class identity, even after its address is recycled.
 std::atomic<uint64_t> next_class_identity{1};
+std::recursive_mutex layout_freeze_mutex;
 
 uint64_t allocate_class_identity() {
     auto identity = next_class_identity.load(std::memory_order_relaxed);
@@ -41,6 +43,8 @@ void invalidate_layouts() {
 ObjectClass::Identity::Identity() : value(allocate_class_identity()) {}
 ObjectClass::Identity::Identity(const Identity&) : Identity() {}
 ObjectClass::Identity& ObjectClass::Identity::operator=(const Identity&) {
+    if (frozen)
+        throw std::runtime_error("Cannot replace an instantiated object class");
     invalidate_layouts();
     value = allocate_class_identity();
     return *this;
@@ -56,6 +60,8 @@ std::string_view ObjectClass::source_file() const {
 }
 
 void ObjectClass::set_source_location(std::size_t bytecode_offset, ConstPool::IndexType file_name, ConstPool::IndexType func_name, int lineno, int column) {
+    if (identity_.frozen)
+        throw std::runtime_error("Cannot change an instantiated object class");
     if (!const_pool_)
         throw std::runtime_error("Source location requires a constant pool");
     SourceLocation loc{
@@ -144,9 +150,10 @@ std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) con
 }
 
 std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
+    std::lock_guard lock(layout_freeze_mutex);
     const auto epoch = layout_epoch();
     const auto cached = std::atomic_load_explicit(&state_layout_cache_, std::memory_order_acquire);
-    if (cached && cached->epoch == epoch)
+    if (cached && (identity_.frozen || cached->epoch == epoch))
         return cached->layout;
 
     const auto size = num_variables_inheriting();
@@ -184,6 +191,31 @@ std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
     auto result = std::make_shared<const StateLayoutCache>(StateLayoutCache{std::move(layout), epoch});
     std::atomic_store_explicit(&state_layout_cache_, result, std::memory_order_release);
     return result->layout;
+}
+
+void ObjectClass::freeze() {
+    if (identity_.frozen.load(std::memory_order_acquire))
+        return;
+    std::lock_guard lock(layout_freeze_mutex);
+    if (identity_.frozen)
+        return;
+    std::vector<ObjectClass*> graph;
+    const auto collect = [&](const auto& self, ObjectClass& program) -> void {
+        if (program.identity_.frozen ||
+            std::find(graph.begin(), graph.end(), &program) != graph.end())
+            return;
+        graph.push_back(&program);
+        for (const auto& edge : program.inherits_) {
+            if (!edge.parent)
+                throw std::runtime_error("Inheritance parent has not been resolved");
+            self(self, *edge.parent);
+        }
+    };
+    collect(collect, *this);
+    for (auto* program : graph)
+        program->state_layout();
+    for (auto* program : graph)
+        program->identity_.frozen.store(true, std::memory_order_release);
 }
 
 std::size_t ObjectClass::num_variables_inheriting() const {
@@ -228,6 +260,8 @@ void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent) {
 }
 
 void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignature signature) {
+    if (identity_.frozen)
+        throw std::runtime_error("Cannot change an instantiated object class");
     if (!parent)
         throw std::invalid_argument("Inheritance parent must not be null");
     std::set<const ObjectClass*> ancestry{this};

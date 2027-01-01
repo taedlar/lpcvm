@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include <gtest/gtest.h>
 #include "code_generator.hpp"
+#include "object_class.hpp"
 #include "vm_executor.hpp"
 #include "vm_sandbox.hpp"
 
@@ -327,7 +328,7 @@ TEST(VMExecutorTest, StringAccumulatorFinishesIntoLocalBuffer) {
 
 TEST(VMExecutorTest, LocalBufferOperandsAndFallbacks) {
     auto runtime = std::make_shared<ManagedRuntime>();
-    ObjectState state(1);
+    auto object = lpcvm::create_shared<LpcObject>(runtime, std::make_shared<ObjectClass>(1));
     std::vector<uint8_t> bytecode;
     lpcvm::Bytecode generator(bytecode);
     generator.emit(F_LOAD_LOCAL, 0).emit(F_STORE_LOCAL_BUFFER, 2).emit(F_POP_N, 1)
@@ -337,7 +338,7 @@ TEST(VMExecutorTest, LocalBufferOperandsAndFallbacks) {
         .emit(F_RETURN, 1);
     lpcvm::Execution code(bytecode.data(), bytecode.size());
     code.fabric_ = runtime;
-    code.with_object_state(&state);
+    code.with_object(object);
     lpcvm::ReturnStack control;
     lpcvm::DataStack stack;
     stack.push_temp_string("ab");
@@ -345,7 +346,7 @@ TEST(VMExecutorTest, LocalBufferOperandsAndFallbacks) {
     stack.push_n(1);
     ASSERT_EQ(code.execute(control, stack, 3), 1);
     EXPECT_EQ(stack.top_string(), "abab");
-    EXPECT_EQ(std::get<LpcStringRef>(state[0])->view(), "ab");
+    EXPECT_EQ(std::get<LpcStringRef>(object->variable_at(0).value)->view(), "ab");
 
     code.fabric_ = nullptr;
     stack.pop();

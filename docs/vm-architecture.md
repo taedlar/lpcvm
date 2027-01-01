@@ -19,7 +19,7 @@ See [lpc-language.md](lpc-language.md) for the evolving LPC language and compile
 ## Execution Inputs
 
 An `Execution` view associates a bytecode range with an optional program image,
-mutable state, and fabric. The host supplies a `DataStack`, a `ReturnStack`, and
+receiving LPC object, and fabric. The host supplies a `DataStack`, a `ReturnStack`, and
 the number of arguments already on the data stack when invoking `execute()`.
 
 The current program-image container is named `ObjectClass`. It holds bytecode,
@@ -32,13 +32,14 @@ across program images in the same fabric and retained by the program image.
 Unnamed variable slots have null name references.
 Objects with statuses allocate a status record containing a byte-packed string;
 objects without statuses allocate no status record. Small strings may avoid
-another allocation. The object resolves status identities to bit indices, while
-`ObjectState` maps logical slots to those indices. Local status names and their
+another allocation. The object resolves status identities and maps logical slots
+through its class-owned layout. Instances retain their class; instantiation
+freezes the class and its inherited graph so the layout remains stable. Local status names and their
 logical slot indices share the virtual table's name index with method bindings;
 the constant pool retains the names. Static call slots remain method bindings.
 
 Each instruction determines which inputs it needs: constant loads require a
-constant pool, global-slot access requires mutable state, and string creation
+constant pool, global-slot access requires an LPC object, and string creation
 requires a fabric. Numeric-only execution can omit the fabric.
 
 ## Data Stack and Values

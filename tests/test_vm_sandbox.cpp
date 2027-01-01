@@ -483,7 +483,7 @@ TEST_F(SandboxFileTest, LoadedAndClonedObjectsObserveSharedFabric) {
 
         EXPECT_EQ(blueprint->retain_fabric(), sandbox);
         EXPECT_EQ(clone->retain_fabric(), sandbox);
-        EXPECT_NE(blueprint_lpc->state(), clone_lpc->state());
+        EXPECT_NE(blueprint_lpc, clone_lpc);
         EXPECT_EQ(blueprint_lpc->program(), clone_lpc->program());
     }
     EXPECT_TRUE(lifetime.expired());
@@ -647,13 +647,13 @@ TEST_F(SandboxFileTest, PackageNewClonesAndInitializesOwnGlobals) {
     ASSERT_NE(base, nullptr);
     EXPECT_EQ(a->program(), b->program());
     EXPECT_EQ(a->program(), base->program());
-    EXPECT_EQ(std::get<uint32_t>((*a->state())[0]), 7u);
-    EXPECT_EQ(std::get<LpcStringRef>((*a->state())[1])->view(), "ab");
-    EXPECT_EQ(std::get<uint32_t>((*a->state())[2]), 9u);
-    EXPECT_EQ(std::get<uint32_t>((*b->state())[0]), 3u);
-    EXPECT_EQ(std::get<uint32_t>((*b->state())[2]), 2u);
-    EXPECT_TRUE(std::holds_alternative<std::monostate>((*a->state())[3]));
-    EXPECT_TRUE(std::holds_alternative<std::monostate>((*base->state())[0]));
+    EXPECT_EQ(std::get<uint32_t>(a->variable_at(0).value), 7u);
+    EXPECT_EQ(std::get<LpcStringRef>(a->variable_at(1).value)->view(), "ab");
+    EXPECT_EQ(std::get<uint32_t>(a->variable_at(2).value), 9u);
+    EXPECT_EQ(std::get<uint32_t>(b->variable_at(0).value), 3u);
+    EXPECT_EQ(std::get<uint32_t>(b->variable_at(2).value), 2u);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(a->variable_at(3).value));
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(base->variable_at(0).value));
 }
 
 TEST_F(SandboxFileTest, NewUsesInheritedOrImplicitCreateAfterDeclarationInitializers) {

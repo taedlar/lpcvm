@@ -217,8 +217,8 @@ static LpcMappingRef exception_mapping(ManagedRuntime& fabric, const ObjectClass
     }
 }
 
-lpcvm::Execution& lpcvm::Execution::with_object_state(ObjectState* self, std::size_t vbp, std::size_t mbp) {
-    self_ = self;
+lpcvm::Execution& lpcvm::Execution::with_object(LpcObjectRef object, std::size_t vbp, std::size_t mbp) {
+    obj_ref_ = std::move(object);
     var0_ = vbp;
     mnt0_ = mbp;
     return *this;
@@ -542,22 +542,24 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
 
         VM_HANDLER(F_LOAD_GLOBAL) {
             oparg = (extended_arg << 8) | *pc++;
-            if (!self_)
-                throw std::runtime_error("Global variable access requires an object state");
-            stack.push((*self_)[var0_ + oparg]);
+            auto* object = obj_ref_ ? dynamic_cast<LpcObject*>(&*obj_ref_) : nullptr;
+            if (!object || !object->program_ptr())
+                throw std::runtime_error("Global variable access requires an LPC object");
+            stack.push(object->variable_at(var0_ + oparg).value);
             VM_DISPATCH();
         }
 
         VM_HANDLER(F_STORE_GLOBAL) {
             oparg = (extended_arg << 8) | *pc++;
-            if (!self_)
-                throw std::runtime_error("Global variable access requires an object state");
+            auto* object = obj_ref_ ? dynamic_cast<LpcObject*>(&*obj_ref_) : nullptr;
+            if (!object || !object->program_ptr())
+                throw std::runtime_error("Global variable access requires an LPC object");
             if (std::holds_alternative<TemporaryString>(stack.top()) || std::holds_alternative<LpcBufferRef>(stack.top())) {
                 if (!fabric_)
                     throw std::runtime_error("Unable to perform string operation without a fabric");
-                (*self_)[var0_ + oparg] = fabric_->make_shared_string(stack.top_string());
+                object->variable_at(var0_ + oparg).value = fabric_->make_shared_string(stack.top_string());
             } else {
-                (*self_)[var0_ + oparg] = stack.top();
+                object->variable_at(var0_ + oparg).value = stack.top();
             }
             VM_DISPATCH();
         }
@@ -567,10 +569,10 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 throw std::runtime_error("Missing status slot");
             oparg = (extended_arg << 8) | *pc++;
             auto* object = obj_ref_ ? dynamic_cast<LpcObject*>(&*obj_ref_) : nullptr;
-            if (!object || !self_ || object->state() != self_)
+            if (!object || !object->program_ptr())
                 throw std::runtime_error("Status access requires its owning object");
             bool value = false;
-            if (detail::apply_object_status(value, obj_ref_, self_->status_index(var0_ + oparg)) != LPCVM_APPLY_SUCCESS)
+            if (detail::apply_object_status(value, obj_ref_, object->status_index(var0_ + oparg)) != LPCVM_APPLY_SUCCESS)
                 throw std::runtime_error("Status query denied");
             stack.push(int32_t{value ? 1 : 0});
             VM_DISPATCH();
@@ -581,12 +583,12 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 throw std::runtime_error("Missing status slot");
             oparg = (extended_arg << 8) | *pc++;
             auto* object = obj_ref_ ? dynamic_cast<LpcObject*>(&*obj_ref_) : nullptr;
-            if (!object || !self_ || object->state() != self_)
+            if (!object || !object->program_ptr())
                 throw std::runtime_error("Status access requires its owning object");
             if (fp >= stack.size())
                 throw std::runtime_error("Status assignment requires a value");
             const int32_t value = is_truthy(stack.top()) ? 1 : 0;
-            object->set_status_at(self_->status_index(var0_ + oparg), value != 0);
+            object->set_status_at(object->status_index(var0_ + oparg), value != 0);
             stack.assign(stack.size() - 1, value);
             VM_DISPATCH();
         }
@@ -1078,7 +1080,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     const auto clone = fabric_->clone_object(ObjectHandle(blueprint));
                     const auto cloned = clone.lock();
                     auto* object = cloned ? dynamic_cast<LpcObject*>(&**cloned) : nullptr;
-                    if (!object || !object->state() || object->program() != source_object->program())
+                    if (!object || object->program() != source_object->program())
                         throw std::runtime_error("Fabric failed to clone package blueprint");
                     clone_handle = clone;
                 }
@@ -1223,20 +1225,18 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     if (!callee.fabric_->lookup_lpc_method(target->program(), method_name, callee))
                         throw std::runtime_error("Remote method not found: " + std::string(method_name));
                     callee.obj_ref_ = resource;
-                    callee.self_ = target->state();
                     const auto mount_base = mounts.size();
                     if (callee.num_mounts_ > mounts.max_size() - mount_base)
                         throw std::length_error("Mount stack size out of range");
                     mounts.resize(mount_base + callee.num_mounts_);
                     control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
-                                 prog_, self_, fabric_, 2);
+                                 prog_, fabric_, 2);
                     using_base = using_contexts.size();
                     mnt0_ = mount_base;
                     fp = base + 2;
                     pc = start_ = callee.start_;
                     end_ = callee.end_;
                     prog_ = callee.prog_;
-                    self_ = callee.self_;
                     var0_ = callee.var0_;
                     fabric_ = std::move(callee.fabric_);
                     obj_ref_ = std::move(callee.obj_ref_);
@@ -1320,20 +1320,18 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                     if (!callee.fabric_->lookup_lpc_method(target->program(), (*name)->view(), callee))
                         throw std::runtime_error("Remote method not found: " + std::string((*name)->view()));
                     callee.obj_ref_ = std::move(object);
-                    callee.self_ = target->state();
                     const auto mount_base = mounts.size();
                     if (callee.num_mounts_ > mounts.max_size() - mount_base)
                         throw std::length_error("Mount stack size out of range");
                     mounts.resize(mount_base + callee.num_mounts_);
                     control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
-                                 prog_, self_, fabric_, 2);
+                                 prog_, fabric_, 2);
                     using_base = using_contexts.size();
                     mnt0_ = mount_base;
                     fp = base + 2;
                     pc = start_ = callee.start_;
                     end_ = callee.end_;
                     prog_ = callee.prog_;
-                    self_ = callee.self_;
                     var0_ = callee.var0_;
                     fabric_ = std::move(callee.fabric_);
                     obj_ref_ = std::move(callee.obj_ref_);
@@ -1379,7 +1377,7 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 throw std::length_error("Mount stack size out of range");
             mounts.resize(mount_base + binding.num_mounts);
             control.push(pc, fp, var0_, mnt0_, start_, end_, obj_ref_, using_base,
-                         prog_, self_, fabric_);
+                         prog_, fabric_);
             using_base = using_contexts.size();
             mnt0_ = mount_base;
             fp = stack.size() - oparg + 1; // set the frame pointer for the new function call (fp -> first argument)
@@ -1461,7 +1459,6 @@ int lpcvm::Execution::execute_impl (ReturnStack& control, DataStack& stack, std:
                 stack.push_n(1);
             obj_ref_ = control.top().obj;
             prog_ = control.top().prog;
-            self_ = control.top().self;
             fabric_ = control.top().fabric;
             control.pop();
             VM_DISPATCH();
