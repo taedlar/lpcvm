@@ -16,6 +16,7 @@
 struct ManagedRuntime;
 class LpcContainer;
 class LpcObject;
+class LpcString;
 class ObjectClass;
 
 namespace lpcvm {
@@ -553,6 +554,10 @@ public:
     friend struct ::ManagedRuntime;
 
 protected:
+    static bool identity_matches(void* identity, const SharedPtr<LpcString>& name) noexcept {
+        return identity && name && identity == std::addressof(*name);
+    }
+
     /// Map an identity to a bit index. Native implementations retain their
     /// interned names and initialize storage before exposing these indices.
     virtual std::optional<std::size_t> resolve_status(void* member_identity) const { return std::nullopt; }

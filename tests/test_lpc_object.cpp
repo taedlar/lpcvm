@@ -397,7 +397,7 @@ TEST(ObjectStatusTest, NativeIdentitiesUseSharedPackedStorage) {
     protected:
         std::optional<std::size_t> resolve_status(void* identity) const override {
             for (std::size_t i = 0; i < names.size(); ++i)
-                if (identity == &*names[i])
+                if (identity_matches(identity, names[i]))
                     return i;
             return std::nullopt;
         }

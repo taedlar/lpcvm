@@ -132,6 +132,10 @@ Native objects expose Boolean statuses by calling the protected
 `initialize_status_storage(count)` and overriding `resolve_status(void*)` to
 map member identities to bit indices. Retain the names as `LpcStringRef`s
 interned in the object's fabric and return `std::nullopt` for unknown identities.
+`lpcvm::Object` subclasses, including `NativeModule` subclasses, can use
+`identity_matches(identity, retained_name)` in `resolve_status()` to
+compare interned identities without comparing string contents. It returns false
+if either argument is null; names from different fabrics do not match.
 The protected `status_at()` and `set_status_at()` access those bits by index;
 the public `query_status(identity)` and `set_status(identity, value)` resolve
 them by identity. Direct callers must pass an `LpcString` pointer interned in
