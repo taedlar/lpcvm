@@ -20,8 +20,13 @@ void status_construct(benchmark::State& state) {
         return;
     }
     const auto program = compiler.generate_code();
-    if (!program || program->state_layout()->num_statuses != static_cast<std::size_t>(state.range(0))) {
+    if (!program) {
         state.SkipWithError("Cannot compile status construction benchmark");
+        return;
+    }
+    program->freeze();
+    if (program->state_layout().num_statuses != static_cast<std::size_t>(state.range(0))) {
+        state.SkipWithError("Unexpected status construction layout");
         return;
     }
     for (auto _ : state) {

@@ -246,7 +246,9 @@ creation attempt freezes its class and inherited class graph, even if a later
 initializer fails; inheritance or class replacement then requires a new class
 generation. The fabric's object table does not determine the class/state
 association. Class graph mutation must not run concurrently with instantiation
-or other class access.
+or other class access. `ObjectClass::state_layout()` returns a class-owned
+reference only after `freeze()`; it remains valid while the class lives. Copies
+start unfrozen and build their own layouts when frozen.
 
 `with_object(object)` binds and retains an LPC receiver without changing the
 execution's fabric or the resolved variable base. Both variable and status

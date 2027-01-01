@@ -60,7 +60,8 @@ construction at 0, 1, 64, 120, 121, 130, and 256 statuses, status writes, and
 local and external VM status reads compared with method calls. On Linux with
 allocator hooks, build and run `profile_status` to report object/state sizes,
 retained bytes, and allocation counts for the same construction cases. Compare
-timing and allocation profiles separately.
+timing and allocation profiles separately. Both drivers freeze the class before
+measurement, so class-layout construction is excluded from per-instance costs.
 
 ### Evaluating a compiler change
 

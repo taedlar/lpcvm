@@ -14,11 +14,11 @@
 #include <set>
 
 namespace {
-// An inheritance change can affect lookups and layouts of any descendant.
+// An inheritance change can affect lookups of any descendant.
 std::atomic<uint64_t> current_layout_epoch{1};
 // Never reuse a class identity, even after its address is recycled.
 std::atomic<uint64_t> next_class_identity{1};
-std::recursive_mutex layout_freeze_mutex;
+std::mutex layout_freeze_mutex;
 
 uint64_t allocate_class_identity() {
     auto identity = next_class_identity.load(std::memory_order_relaxed);
@@ -42,13 +42,6 @@ void invalidate_layouts() {
 
 ObjectClass::Identity::Identity() : value(allocate_class_identity()) {}
 ObjectClass::Identity::Identity(const Identity&) : Identity() {}
-ObjectClass::Identity& ObjectClass::Identity::operator=(const Identity&) {
-    if (frozen)
-        throw std::runtime_error("Cannot replace an instantiated object class");
-    invalidate_layouts();
-    value = allocate_class_identity();
-    return *this;
-}
 
 uint64_t ObjectClass::layout_epoch() noexcept {
     return current_layout_epoch.load(std::memory_order_relaxed);
@@ -90,7 +83,7 @@ std::optional<ObjectClass::SourceLocation> ObjectClass::lookup_source_location(c
 
 ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* globals,
                          std::size_t num_methods, bool allow_implicit_create)
-    : num_variables_(num_vars) {
+    : num_own_variables_(num_vars) {
     struct StatusBinding {
         ConstPool::IndexType name;
         SymbolSignature signature;
@@ -121,6 +114,36 @@ ObjectClass::ObjectClass(std::size_t num_vars, ConstTable* consts, SymbolTable* 
         virtual_table_->add_status(status.name, status.signature, status.index);
 }
 
+ObjectClass::ObjectClass(const ObjectClass& other)
+    : identity_(other.identity_), source_file_(other.source_file_), bytecode_(other.bytecode_),
+      inherits_(other.inherits_), mounts_(other.mounts_), mount_names_(other.mount_names_),
+      const_pool_(other.const_pool_), virtual_table_(other.virtual_table_),
+      num_own_variables_(other.num_own_variables_), source_locations_(other.source_locations_) {}
+
+ObjectClass& ObjectClass::operator=(const ObjectClass& other) {
+    if (identity_.frozen)
+        throw std::runtime_error("Cannot replace an instantiated object class");
+    if (this == &other)
+        return *this;
+    ObjectClass copy(other);
+    invalidate_layouts();
+    using std::swap;
+    swap(identity_.value, copy.identity_.value);
+    swap(source_file_, copy.source_file_);
+    swap(bytecode_, copy.bytecode_);
+    swap(inherits_, copy.inherits_);
+    swap(mounts_, copy.mounts_);
+    swap(mount_names_, copy.mount_names_);
+    swap(const_pool_, copy.const_pool_);
+    swap(virtual_table_, copy.virtual_table_);
+    swap(num_own_variables_, copy.num_own_variables_);
+    swap(state_layout_, copy.state_layout_);
+    swap(source_locations_, copy.source_locations_);
+    return *this;
+}
+
+ObjectClass::~ObjectClass() = default;
+
 bool ObjectClass::lookup_initializer(VirtualTable::Binding& binding) const {
     return virtual_table_->lookup(VirtualTable::initializer_name, binding, true);
 }
@@ -149,32 +172,26 @@ std::optional<std::size_t> ObjectClass::lookup_status(std::string_view name) con
     return std::nullopt;
 }
 
-std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
-    std::lock_guard lock(layout_freeze_mutex);
-    const auto epoch = layout_epoch();
-    const auto cached = std::atomic_load_explicit(&state_layout_cache_, std::memory_order_acquire);
-    if (cached && (identity_.frozen || cached->epoch == epoch))
-        return cached->layout;
-
+std::unique_ptr<const ObjectStateLayout> ObjectClass::build_state_layout() const {
     const auto size = num_variables_inheriting();
     if (size > INT32_MAX)
         throw std::length_error("Object state exceeds int32_t offsets");
-    auto layout = std::make_shared<ObjectStateLayout>();
+    auto layout = std::make_unique<ObjectStateLayout>();
     layout->slots.resize(size, ObjectStateLayout::unassigned);
     const auto visit = [&](const auto& self, const ObjectClass& program, std::size_t base) -> void {
-        if (base > layout->slots.size() || program.num_variables_ > layout->slots.size() - base)
+        if (base > layout->slots.size() || program.num_own_variables_ > layout->slots.size() - base)
             throw std::runtime_error("Invalid inherited state layout");
-        for (std::size_t i = 0; i < program.num_variables_; ++i)
+        for (std::size_t i = 0; i < program.num_own_variables_; ++i)
             if (layout->slots[base + i] != ObjectStateLayout::unassigned)
                 throw std::runtime_error("Overlapping inherited state layout");
         program.virtual_table_->for_each_status([&](const auto& status) {
-            if (status.status_index >= program.num_variables_ ||
+            if (status.status_index >= program.num_own_variables_ ||
                 layout->num_statuses >= ObjectStateLayout::status_marker - 1)
                 throw std::runtime_error("Invalid status layout");
             layout->slots[base + status.status_index] =
                 ObjectStateLayout::status_marker | static_cast<uint32_t>(layout->num_statuses++);
         });
-        for (std::size_t i = 0; i < program.num_variables_; ++i)
+        for (std::size_t i = 0; i < program.num_own_variables_; ++i)
             if (layout->slots[base + i] == ObjectStateLayout::unassigned)
                 layout->slots[base + i] = static_cast<uint32_t>(layout->num_values++);
         for (const auto& edge : program.inherits_) {
@@ -188,9 +205,7 @@ std::shared_ptr<const ObjectStateLayout> ObjectClass::state_layout() const {
     visit(visit, *this, 0);
     if (std::find(layout->slots.begin(), layout->slots.end(), ObjectStateLayout::unassigned) != layout->slots.end())
         throw std::runtime_error("Incomplete inherited state layout");
-    auto result = std::make_shared<const StateLayoutCache>(StateLayoutCache{std::move(layout), epoch});
-    std::atomic_store_explicit(&state_layout_cache_, result, std::memory_order_release);
-    return result->layout;
+    return layout;
 }
 
 void ObjectClass::freeze() {
@@ -199,12 +214,14 @@ void ObjectClass::freeze() {
     std::lock_guard lock(layout_freeze_mutex);
     if (identity_.frozen)
         return;
-    std::vector<ObjectClass*> graph;
+    std::vector<std::pair<ObjectClass*, std::unique_ptr<const ObjectStateLayout>>> graph;
     const auto collect = [&](const auto& self, ObjectClass& program) -> void {
         if (program.identity_.frozen ||
-            std::find(graph.begin(), graph.end(), &program) != graph.end())
+            std::find_if(graph.begin(), graph.end(), [&](const auto& entry) {
+                return entry.first == &program;
+            }) != graph.end())
             return;
-        graph.push_back(&program);
+        graph.emplace_back(&program, nullptr);
         for (const auto& edge : program.inherits_) {
             if (!edge.parent)
                 throw std::runtime_error("Inheritance parent has not been resolved");
@@ -212,14 +229,16 @@ void ObjectClass::freeze() {
         }
     };
     collect(collect, *this);
-    for (auto* program : graph)
-        program->state_layout();
-    for (auto* program : graph)
+    for (auto& [program, layout] : graph)
+        layout = program->build_state_layout();
+    for (auto& [program, layout] : graph)
+        program->state_layout_ = std::move(layout);
+    for (auto& [program, layout] : graph)
         program->identity_.frozen.store(true, std::memory_order_release);
 }
 
 std::size_t ObjectClass::num_variables_inheriting() const {
-    std::size_t total = num_variables_;
+    std::size_t total = num_own_variables_;
     for (const auto& inheritance : inherits_) {
         if (!inheritance.is_direct())
             continue;

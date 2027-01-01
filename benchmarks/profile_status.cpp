@@ -21,8 +21,11 @@ void profile(std::size_t count) {
     if (!compiler.parse(source))
         throw std::runtime_error("Cannot parse status profile");
     const auto program = compiler.generate_code();
-    if (!program || program->state_layout()->num_statuses != count)
+    if (!program)
         throw std::runtime_error("Cannot compile status profile");
+    program->freeze();
+    if (program->state_layout().num_statuses != count)
+        throw std::runtime_error("Unexpected status profile layout");
 
     compiler_bench::Heap heap;
     compiler_bench::HeapWindow window(heap);
