@@ -232,6 +232,7 @@ TEST(LpcObjectTest, VirtualTableUsesPoolOwnedNameIdentities) {
     EXPECT_FALSE(table->lookup(static_cast<void*>(&*hidden), binding));
     EXPECT_TRUE(table->lookup(static_cast<void*>(&*hidden), binding, true));
     EXPECT_FALSE(table->lookup(nullptr, binding));
+    EXPECT_TRUE(table->lookup("visible", binding));
     char name[] = "visible";
     EXPECT_TRUE(table->lookup(name, binding));
 }
@@ -268,6 +269,7 @@ TEST(LpcObjectTest, QueryMemberReportsOnlyPublicMethods) {
     EXPECT_EQ(object->query_member(nullptr), lpcvm::Object::NotSupported);
     char visible_name[] = "visible";
     EXPECT_TRUE(child->lookup_method(visible_name, nullptr));
+    EXPECT_TRUE(child->lookup_method("visible", nullptr));
     EXPECT_FALSE(child->lookup_method(nullptr, nullptr));
 
     SymbolSignature private_inheritance{};
