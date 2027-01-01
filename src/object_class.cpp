@@ -143,6 +143,28 @@ ObjectClass& ObjectClass::operator=(const ObjectClass& other) {
 
 ObjectClass::~ObjectClass() = default;
 
+ManagedRuntime* ObjectClass::graph_fabric() const {
+    auto* fabric = this->fabric();
+    for (const auto& edge : inherits_) {
+        if (!edge.parent)
+            throw std::runtime_error("Inheritance parent has not been resolved");
+        auto* parent_fabric = edge.parent->graph_fabric();
+        if (fabric && parent_fabric && fabric != parent_fabric)
+            throw std::invalid_argument("Inheritance requires a single compilation fabric");
+        if (!fabric)
+            fabric = parent_fabric;
+    }
+    return fabric;
+}
+
+void ObjectClass::require_fabric(const ManagedRuntime* fabric) const {
+    // Frozen graphs have already been validated and cannot change.
+    const auto* compiled = identity_.frozen.load(std::memory_order_acquire) && const_pool_
+        ? this->fabric() : graph_fabric();
+    if (compiled && compiled != fabric)
+        throw std::invalid_argument("Object class belongs to a different fabric");
+}
+
 bool ObjectClass::lookup_initializer(VirtualTable::Binding& binding) const {
     return virtual_table_->lookup(VirtualTable::initializer_name, binding, true);
 }
@@ -213,6 +235,7 @@ void ObjectClass::freeze() {
     std::lock_guard lock(layout_freeze_mutex);
     if (identity_.frozen)
         return;
+    graph_fabric();
     std::vector<std::pair<ObjectClass*, std::unique_ptr<const ObjectStateLayout>>> graph;
     const auto collect = [&](const auto& self, ObjectClass& program) -> void {
         if (program.identity_.frozen ||
@@ -282,6 +305,10 @@ void ObjectClass::inherit_from(std::shared_ptr<ObjectClass> parent, SymbolSignat
         throw std::runtime_error("Cannot change an instantiated object class");
     if (!parent)
         throw std::invalid_argument("Inheritance parent must not be null");
+    const auto* fabric = graph_fabric();
+    const auto* parent_fabric = parent->graph_fabric();
+    if (fabric && parent_fabric && fabric != parent_fabric)
+        throw std::invalid_argument("Inheritance requires a single compilation fabric");
     std::set<const ObjectClass*> ancestry{this};
     std::function<void(const ObjectClass*)> validate = [&](const ObjectClass* program) {
         if (!ancestry.insert(program).second)
@@ -351,9 +378,10 @@ int32_t ObjectClass::register_inheritance_path(const std::vector<std::size_t>& p
     return static_cast<int32_t>(index);
 }
 
-bool ObjectClass::resolve_method(std::string_view name, ResolvedMethod& result,
-                                 bool static_lookup, std::optional<std::size_t> slot,
-                                 std::vector<std::size_t>* path) const {
+template<typename Name>
+bool ObjectClass::resolve_method_impl(Name name, ResolvedMethod& result,
+                                      bool static_lookup, std::optional<std::size_t> slot,
+                                      std::vector<std::size_t>* path) const {
     if (!slot && virtual_table_ && virtual_table_->lookup(name, result.binding, static_lookup)) {
         result.program = this;
         result.variable_base = 0;
@@ -367,7 +395,7 @@ bool ObjectClass::resolve_method(std::string_view name, ResolvedMethod& result,
             return false;
         if (!edge.parent || edge.variable_base < 0)
             throw std::runtime_error("Inheritance has not been resolved");
-        if (!edge.parent->resolve_method(name, result, false, {}, path))
+        if (!edge.parent->resolve_method_impl(name, result, false, {}, path))
             return false;
         if (result.variable_base > INT32_MAX - edge.variable_base)
             throw std::length_error("Inherited state exceeds int32_t offsets");
@@ -384,10 +412,29 @@ bool ObjectClass::resolve_method(std::string_view name, ResolvedMethod& result,
     return false;
 }
 
+bool ObjectClass::resolve_method(std::string_view name, ResolvedMethod& result,
+                                 bool static_lookup, std::optional<std::size_t> slot,
+                                 std::vector<std::size_t>* path) const {
+    return resolve_method_impl(name, result, static_lookup, slot, path);
+}
+
 bool ObjectClass::lookup_method(const std::string_view name, lpcvm::Execution* entry,
                                 bool static_lookup) const {
     ResolvedMethod result;
     if (resolve_method(name, result, static_lookup)) {
+        if (entry)
+            result.bind(*entry);
+        return true;
+    }
+    return false;
+}
+
+bool ObjectClass::lookup_method(void* identity, lpcvm::Execution* entry,
+                                bool static_lookup) const {
+    if (!identity)
+        return false;
+    ResolvedMethod result;
+    if (resolve_method_impl(identity, result, static_lookup, {}, nullptr)) {
         if (entry)
             result.bind(*entry);
         return true;

@@ -565,7 +565,9 @@ TEST(VMExecutorTest, StackHelperErrorIncludesSourceLocation) {
 }
 
 TEST(VMExecutorTest, ExceptionRetainsRaisingObjectAfterUnwinding) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     compiler.set_filename("party.lpc");
     ASSERT_TRUE(compiler.parse("int divide() {\n    return 12 / 0;\n}\nint call() { return divide(); }"));
     auto program = compiler.generate_code();
@@ -575,7 +577,7 @@ TEST(VMExecutorTest, ExceptionRetainsRaisingObjectAfterUnwinding) {
         SCOPED_TRACE(method);
         LpcObject::HandleType handle;
         try {
-            auto party = lpcvm::create_shared<LpcObject>(nullptr, program);
+            auto party = lpcvm::create_shared<LpcObject>(fabric, program);
             handle = LpcObject::HandleType(party);
             lpcvm::Execution entry;
             ASSERT_TRUE(program->lookup_method(method, &entry));
@@ -768,6 +770,7 @@ TEST(VMExecutorTest, KeywordCallRequiresMappingAndValidCount) {
 TEST(VMExecutorTest, RemoteCallReturnsToHostBytecodeWithoutAnObject) {
     auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse("int value() { return 42; } void empty() {}"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
@@ -797,14 +800,14 @@ TEST(VMExecutorTest, RemoteCallReturnsToHostBytecodeWithoutAnObject) {
 TEST(VMExecutorTest, RemoteMethodCacheInvalidatesAndDoesNotRetainPrograms) {
     auto runtime = std::make_shared<ManagedRuntime>();
     auto other_runtime = std::make_shared<ManagedRuntime>();
-    auto compile = [&](const char* source) {
+    auto compile = [&](const std::shared_ptr<ManagedRuntime>& fabric, const char* source) {
         LpcCompiler compiler;
-        compiler.use_fabric(runtime);
+        compiler.use_fabric(fabric);
         EXPECT_TRUE(compiler.parse(source));
         return compiler.generate_code();
     };
-    auto parent = compile("int value() { return 1; } private int hidden() { return 9; }");
-    auto replacement = compile("int value() { return 2; } int missing() { return 3; }");
+    auto parent = compile(runtime, "int value() { return 1; } private int hidden() { return 9; }");
+    auto replacement = compile(other_runtime, "int value() { return 2; } int missing() { return 3; }");
     ASSERT_TRUE(parent && replacement);
     auto child = std::make_shared<ObjectClass>(1);
     child->inherit_from(parent);
@@ -898,6 +901,7 @@ TEST(VMExecutorTest, MethodCacheHandlesEvictionAndDistinctNames) {
 TEST(VMExecutorTest, RemoteCallRejectsInvalidOperands) {
     auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse("int value() { return 1; }"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
@@ -934,6 +938,7 @@ TEST(VMExecutorTest, RemoteCallRejectsInvalidOperands) {
 TEST(VMExecutorTest, RemoteCallExceptionRetainsCalleeAndCallerFrames) {
     auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     compiler.set_filename("remote.lpc");
     ASSERT_TRUE(compiler.parse("int fail() { return 1 / 0; }"));
     auto program = compiler.generate_code();

@@ -8,7 +8,6 @@
 
 namespace {
 constexpr std::size_t query_cache_capacity = 64;
-
 std::size_t query_cache_slot(std::string_view name, uint64_t receiver) {
     const auto name_hash = std::hash<std::string_view>{}(name);
     const auto hash = name_hash ^ (std::hash<uint64_t>{}(receiver) + 0x9e3779b9u +
@@ -61,6 +60,7 @@ std::optional<std::size_t> ManagedRuntime::lookup_lpc_status(const ObjectClass& 
     auto& entry = status_query_cache_->entries[status_query_cache_->last];
     if (matches(entry))
         return entry.index;
+    program.require_fabric(this);
     const auto index = program.lookup_status(name);
     entry.receiver = 0;
     entry.name.assign(name);
@@ -97,6 +97,7 @@ bool ManagedRuntime::lookup_lpc_method(const std::shared_ptr<ObjectClass>& progr
     if (const auto hit = cached(entry))
         return *hit;
 
+    program->require_fabric(this);
     ObjectClass::ResolvedMethod result;
     std::vector<std::size_t> path;
     const bool found = program->resolve_method(name, result, false, {}, &path);

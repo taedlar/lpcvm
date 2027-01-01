@@ -63,6 +63,12 @@ retained bytes, and allocation counts for the same construction cases. Compare
 timing and allocation profiles separately. Both drivers freeze the class before
 measurement, so class-layout construction is excluded from per-instance costs.
 
+`run_bench --benchmark_filter='object_call_method'` measures direct
+`LpcObject::call_method` hits and misses with 1, 16, and 128 methods, using
+identities from the object's fabric. `object_call_inherited_method` measures
+calls at inheritance depths 0, 1, 4, and 8, with depth 0 as the local-method
+control. Hit cases include executing a trivial method and consuming its result.
+
 ### Evaluating a compiler change
 
 1. Identify the expected benefit and likely costs. Select the affected cases

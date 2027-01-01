@@ -134,14 +134,15 @@ TEST_F(ConstPoolTest, InvalidStringIndicesThrow) {
     EXPECT_THROW(pool->fetch_string(ConstPool::STRING_REF_MARKER), std::out_of_range);
 }
 
-TEST(ConstPoolLifetimeTest, FrozenStringsOutliveTableAndFabric) {
+TEST(ConstPoolLifetimeTest, FrozenStringsOutliveTable) {
+    ManagedRuntime fabric;
     std::shared_ptr<ConstPool> pool;
     ConstPool::IndexType index;
     {
-        ManagedRuntime fabric;
         ConstTable table(fabric);
         index = table.find_or_add(std::string_view("retained"));
         pool = table.freeze();
     }
+    EXPECT_EQ(pool->fabric(), &fabric);
     EXPECT_EQ(pool->fetch_string(index)->view(), "retained");
 }

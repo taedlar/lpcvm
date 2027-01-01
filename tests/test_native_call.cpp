@@ -192,6 +192,77 @@ private:
     static int broken(NativeModule*, lpcvm::DataStack*, lpcvm::ReturnStack*) { return 1; }
 };
 
+class SqlQueryResult : public NativeModule {
+public:
+    SqlQueryResult(std::shared_ptr<ManagedRuntime> fabric, std::string name)
+        : NativeModule(fabric), name_(std::move(name)),
+          has_rows_name_(fabric->make_shared_string("has_rows")) {
+        initialize_status_storage(1);
+        SymbolSignature create_signature{};
+        create_signature.b.is_function = 1;
+        create_signature.b.is_public = 1;
+        create_signature.b.data_type = T_VOID;
+        create_signature.b.num_formal_params = 1;
+        add_method("create", create_signature, create);
+        finalize_methods();
+    }
+
+    std::string_view name() const override { return name_; }
+
+protected:
+    std::optional<std::size_t> resolve_status(void* identity) const override {
+        if (identity_matches(identity, has_rows_name_))
+            return 0;
+        return std::nullopt;
+    }
+
+private:
+    std::string name_;
+    LpcStringRef has_rows_name_;
+
+    static int create(NativeModule* module, lpcvm::DataStack* stack, lpcvm::ReturnStack*, int count) {
+        if (count != 1)
+            throw std::runtime_error("SQL query result requires a row count");
+        const auto* signed_row_count = std::get_if<int32_t>(&stack->top());
+        const auto* unsigned_row_count = std::get_if<uint32_t>(&stack->top());
+        if (!signed_row_count && !unsigned_row_count)
+            throw std::runtime_error("SQL query result row count must be an integer");
+        const bool has_rows = signed_row_count ? *signed_row_count > 0 : *unsigned_row_count > 0;
+        static_cast<SqlQueryResult*>(module)->set_status_at(0, has_rows);
+        stack->pop();
+        return 0;
+    }
+};
+
+class SqlModule : public NativeModule {
+public:
+    explicit SqlModule(std::shared_ptr<ManagedRuntime> fabric) : NativeModule(std::move(fabric)) {
+        add_prototype("QueryResult", create_query_result);
+        finalize_methods();
+    }
+
+    std::string_view name() const override { return "sql"; }
+
+private:
+    uint32_t sequence_ = 0;
+
+    static int create_query_result(NativeModule* module, lpcvm::DataStack* stack,
+                                   lpcvm::ReturnStack*) {
+        auto* sql = static_cast<SqlModule*>(module);
+        auto fabric = sql->retain_fabric();
+        const auto name = std::string("native://sql/query-result/") + std::to_string(++sql->sequence_);
+        const auto handle = fabric->emplace_object(
+            lpcvm::create_shared<SqlQueryResult>(fabric, name));
+        try {
+            stack->push(handle);
+        } catch (...) {
+            fabric->destruct_object(handle);
+            throw;
+        }
+        return 1;
+    }
+};
+
 class NativeCallTest : public testing::Test {
 protected:
     std::shared_ptr<ManagedRuntime> fabric = std::make_shared<ManagedRuntime>();
@@ -262,7 +333,8 @@ TEST_F(NativeCallTest, StatusQueriesUseRuntimeModuleAndObjectState) {
         std::string_view name() const override { return "statuses"; }
     protected:
         std::optional<std::size_t> resolve_status(void* identity) const override {
-            return identity == &*ready_name_ ? std::optional<std::size_t>(0) : std::nullopt;
+            return identity_matches(identity, ready_name_)
+                ? std::optional<std::size_t>(0) : std::nullopt;
         }
     private:
         LpcStringRef ready_name_;
@@ -406,6 +478,50 @@ TEST_F(NativeCallTest, NativePackageClonesCallableVmObjects) {
     EXPECT_THROW(run(R"(
         int main() { mount ("native-package" => P); object a = new(P::Widget); return a->missing(); }
     )"), std::runtime_error);
+}
+
+TEST_F(NativeCallTest, NativePrototypeReturnsModuleWithReadableStatus) {
+    fabric->emplace_object(lpcvm::create_shared<SqlModule>(fabric));
+    const auto result = run(R"(
+        int main() {
+            mount ("sql" => Sql);
+            object with_rows = new(Sql::QueryResult){ 1 };
+            object without_rows = new(Sql::QueryResult){ 0 };
+            return with_rows->has_rows * 10 + without_rows->has_rows;
+        }
+    )");
+    std::visit([](const auto& value) {
+        if constexpr (std::is_arithmetic_v<std::decay_t<decltype(value)>>)
+            EXPECT_EQ(value, 10);
+        else
+            ADD_FAILURE() << "Expected numeric result";
+    }, result);
+}
+
+TEST(ObjectIdentityTest, IdentityMatchesInternedNames) {
+    class TestObject : public lpcvm::Object {
+    public:
+        using Object::identity_matches;
+    };
+    class TestLpcObject : public LpcObject {
+    public:
+        using LpcObject::identity_matches;
+    };
+    auto fabric = std::make_shared<ManagedRuntime>();
+    auto other_fabric = std::make_shared<ManagedRuntime>();
+    auto name = fabric->make_shared_string("ready");
+    auto same_name = fabric->make_shared_string("ready");
+    auto other_name = fabric->make_shared_string("missing");
+    auto foreign_name = other_fabric->make_shared_string("ready");
+    LpcStringRef empty;
+
+    EXPECT_TRUE(TestObject::identity_matches(&*same_name, name));
+    EXPECT_TRUE(TestLpcObject::identity_matches(&*same_name, name));
+    EXPECT_FALSE(TestObject::identity_matches(&*other_name, name));
+    EXPECT_FALSE(TestObject::identity_matches(&*foreign_name, name));
+    EXPECT_FALSE(TestObject::identity_matches(nullptr, name));
+    EXPECT_FALSE(TestObject::identity_matches(&*name, empty));
+    EXPECT_FALSE(TestObject::identity_matches(nullptr, empty));
 }
 
 TEST(NativePrototypeTest, PrototypeAndMethodNamesMustBeDistinct) {
@@ -991,6 +1107,7 @@ TEST_F(NativeCallTest, FailedGlobalMountCompilationReleasesEarlierBindings) {
 TEST_F(NativeCallTest, GlobalMountCallRequiresTheModulesFabricToRemainAlive) {
     std::shared_ptr<ObjectClass> program;
     lpcvm::ObjectHandle module;
+    lpcvm::Execution code(fabric);
     {
         auto module_fabric = std::make_shared<ManagedRuntime>();
         module = module_fabric->emplace_object(lpcvm::create_shared<TestModule>(module_fabric, "module", 3));
@@ -999,10 +1116,9 @@ TEST_F(NativeCallTest, GlobalMountCallRequiresTheModulesFabricToRemainAlive) {
         ASSERT_TRUE(compiler.parse("mount (\"module\" => Module); int main() { return Module::value(); }"));
         program = compiler.generate_code();
         ASSERT_NE(program, nullptr);
+        ASSERT_TRUE(program->lookup_method("main", &code));
     }
     ASSERT_FALSE(module.expired());
-    lpcvm::Execution code(fabric);
-    ASSERT_TRUE(program->lookup_method("main", &code));
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
     EXPECT_THROW(code.execute(control, stack), std::runtime_error);
@@ -1489,6 +1605,7 @@ TEST(FabricApplyTest, ObjectLoadingIsGuardedAndExistingObjectsBypassPolicy) {
 
 TEST_F(NativeCallTest, ObjectUsingRetainsContextAcrossCallsAndReleasesOnEveryExit) {
     LpcCompiler target_compiler;
+    target_compiler.use_fabric(fabric);
     ASSERT_TRUE(target_compiler.parse("int value(int n, ...rest) { return n; }"));
     auto target_program = target_compiler.generate_code();
     ASSERT_NE(target_program, nullptr);

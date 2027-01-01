@@ -7,6 +7,23 @@
 #include "lpc_types.hpp"
 #include <spdlog/spdlog.h>
 
+void* ConstPool::name_identity(IndexType index) const {
+    const auto name = fetch_string(index);
+    auto* identity = std::addressof(*name);
+    if (find_name_identity(name->view()) != identity)
+        throw std::runtime_error("Virtual table requires consistent fabric string interning");
+    return identity;
+}
+
+void* ConstPool::find_name_identity(std::string_view name) const {
+    const auto interned = fabric_.find_shared_string(name);
+    return interned ? std::addressof(**interned) : nullptr;
+}
+
+void* ConstPool::find_name_identity(void* identity) const {
+    return identity ? find_name_identity(static_cast<LpcString*>(identity)->view()) : nullptr;
+}
+
 LpcStringRef ConstPool::fetch_string(IndexType index) const {
     // First check if this could be a valid string index at all
     if ((index & STRING_REF_MARKER) == 0) {

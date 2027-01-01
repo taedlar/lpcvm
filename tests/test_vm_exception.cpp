@@ -9,6 +9,7 @@
 class SourceExceptionTest : public ::testing::Test {
 protected:
     void SetUp() override {
+        compiler.use_fabric(fabric);
         ASSERT_TRUE(compiler.parse(R"(
             int f() { "f"; return 1; }
             string filenames() {
@@ -33,6 +34,7 @@ protected:
         object->set_source_location(offset, index, function_index, line, 1);
     }
 
+    std::shared_ptr<ManagedRuntime> fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
     std::shared_ptr<ObjectClass> object;
 };
@@ -77,7 +79,7 @@ TEST_F(SourceExceptionTest, CopyRetainsRaisingObjectWithoutSourceLocation) {
     lpcvm::ObjectHandle handle;
     {
         const auto copy = [&] {
-            auto party = lpcvm::create_shared<LpcObject>(nullptr, object);
+            auto party = lpcvm::create_shared<LpcObject>(fabric, object);
             handle = lpcvm::ObjectHandle(party);
             lpcvm::Exception original(std::runtime_error("Failure"), nullptr, nullptr, party);
             lpcvm::ObjectRef party_ref = party;

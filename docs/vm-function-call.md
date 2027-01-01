@@ -48,6 +48,17 @@ the executor checks the data and return stacks. A missing method is an error.
 For LPC targets, the receiver's fabric caches public method resolution by class
 and name; inheritance changes invalidate the cached result. Native dispatch
 continues to call the object directly.
+
+All compiled classes in an inheritance graph and their LPC objects must use
+the same fabric. That fabric must outlive the classes and their constant pools;
+they borrow it without extending its lifetime or checking for expiration. Name
+resolution must run on its owning thread. The virtual table stores opaque
+identities owned by the constant pool. `ObjectClass::fabric()` returns its own
+constant pool's fabric, or null when the class has no pool.
+Direct identity lookups also accept names from another fabric, resolving them
+in the compilation fabric when necessary. The fabric's `make_shared_string`
+and `find_shared_string` must agree on interned identities.
+
 Call frames retain the caller and restore its context, including local mounts and lexical `using`
 contexts, on return. Both call operands and the callee's arguments and locals
 are removed, leaving one expression result; a void return becomes a void value.

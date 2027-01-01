@@ -208,7 +208,9 @@ TEST(SValueTest, MappingHashPreservesExpiredObjectIdentity) {
 }
 
 TEST(SValueTest, ObjectHandleNullAndExpiredChecks) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         object context() { return self; }
         int condition(object value) { if (value) return 1; return 0; }
@@ -220,7 +222,6 @@ TEST(SValueTest, ObjectHandleNullAndExpiredChecks) {
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    auto fabric = std::make_shared<ManagedRuntime>();
     auto object = lpcvm::create_shared<LpcObject>(fabric, program);
     SValue handle;
     {
@@ -266,7 +267,9 @@ TEST(SValueTest, ObjectHandleNullAndExpiredChecks) {
 }
 
 TEST(SValueTest, ObjectHandleEqualityAndInequality) {
+    auto fabric = std::make_shared<ManagedRuntime>();
     LpcCompiler compiler;
+    compiler.use_fabric(fabric);
     ASSERT_TRUE(compiler.parse(R"(
         object context() { return self; }
         int equal(object other) { return self == other; }
@@ -276,7 +279,6 @@ TEST(SValueTest, ObjectHandleEqualityAndInequality) {
     )"));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    auto fabric = std::make_shared<ManagedRuntime>();
     auto object = lpcvm::create_shared<LpcObject>(fabric, program);
     auto other = lpcvm::create_shared<LpcObject>(fabric, program);
     lpcvm::Execution context;

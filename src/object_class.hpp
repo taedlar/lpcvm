@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -57,6 +58,13 @@ public:
     std::size_t bytecode_size() const { return bytecode_.size(); }
     const ConstPool* const_pool() const { return const_pool_.get(); }
 
+    // Borrowed fabric of this class's constant pool, or nullptr if it has none.
+    // The fabric must outlive the class.
+    ManagedRuntime* fabric() const noexcept {
+        return const_pool_ ? const_pool_->fabric() : nullptr;
+    }
+    void require_fabric(const ManagedRuntime* fabric) const;
+
     static uint64_t layout_epoch() noexcept;
     uint64_t identity() const noexcept { return identity_.value; }
 
@@ -71,6 +79,15 @@ public:
 
     bool lookup_method (const std::string_view name, lpcvm::Execution* entry,
                         bool static_lookup = false) const;
+    // Keep mutable C strings on the name lookup path.
+    bool lookup_method(char* name, lpcvm::Execution* entry, bool static_lookup = false) const {
+        return lookup_method(std::string_view(name), entry, static_lookup);
+    }
+    bool lookup_method(void* method_identity, lpcvm::Execution* entry,
+                       bool static_lookup = false) const;
+    bool lookup_method(std::nullptr_t, lpcvm::Execution* entry, bool static_lookup = false) const {
+        return lookup_method(static_cast<void*>(nullptr), entry, static_lookup);
+    }
     const VirtualTable::Binding& get_method(std::size_t index) const;
     struct ResolvedMethod {
         VirtualTable::Binding binding;
@@ -100,6 +117,10 @@ public:
 
 private:
     friend class LpcCompiler;
+    ManagedRuntime* graph_fabric() const;
+    template<typename Name>
+    bool resolve_method_impl(Name name, ResolvedMethod& result, bool static_lookup,
+                             std::optional<std::size_t> slot, std::vector<std::size_t>* path) const;
     std::size_t direct_inherit_index(std::size_t index) const;
     int32_t register_inheritance_path(const std::vector<std::size_t>& path);
     std::unique_ptr<const ObjectStateLayout> build_state_layout() const;

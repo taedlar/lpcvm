@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ted Chang <taedlar@gmail.com>
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -16,6 +17,8 @@
  *
  * Public lookup filters private methods. Static lookup can include private local
  * definitions; ObjectClass applies the shared inheritance traversal to this table.
+ * Name lookup requires the compilation fabric to remain alive and is confined
+ * to its owning thread.
  */
 class ObjectClass;
 
@@ -70,13 +73,22 @@ public:
      * \return true if the method is found, false otherwise.
      */
     bool lookup (const std::string_view name, Binding& out_binding, bool include_private = false) const;
+     // Keep mutable C strings on the name lookup path.
+    bool lookup(char* name, Binding& out_binding, bool include_private = false) const {
+        return lookup(std::string_view(name), out_binding, include_private);
+    }
+    // The identity is a live interned member name, as in lpcvm::Object.
+    bool lookup(void* method_identity, Binding& out_binding, bool include_private = false) const;
+    bool lookup(std::nullptr_t, Binding& out_binding, bool include_private = false) const {
+        return lookup(static_cast<void*>(nullptr), out_binding, include_private);
+    }
 
     // Returns a local status regardless of visibility; the caller handles shadowing.
     bool lookup_status(std::string_view name, Binding& out_binding) const;
 
     template<typename Visitor>
     void for_each_status(Visitor&& visit) const {
-        for (const auto& [name, index] : bindings_) {
+        for (const auto& [name, index] : binding_index_by_name_) {
             const auto& binding = static_bindings_.at(index);
             if (!binding.signature.b.is_function && binding.signature.b.data_type == T_STATUS)
                 visit(binding);
@@ -100,26 +112,24 @@ public:
      */
     void emplace (ConstPool::IndexType name_index, std::size_t index);
     void add_status(ConstPool::IndexType name_index, SymbolSignature signature, uint32_t index);
-    void add_initializer(const Binding& binding);
+    void add_initializer(ConstPool::IndexType name_index, const Binding& binding);
 
 private:
     friend class SymbolTable;
     friend class LpcCompiler;
 
     const Binding* find(std::string_view name) const;
-    void emplace_name(std::string_view name, std::size_t index);
+    const Binding* find(void* identity) const;
 
     std::shared_ptr<ConstPool> name_pool_;
 
     /**
-     * \brief The list of local method and status bindings, sorted by name.
-     * Names are interned in the constant pool, except the static initializer name.
-     * The strong reference name_pool_ ensures that the string_view remains
-     * valid.
+     * \brief Local bindings sorted by interned name identity.
+     * The constant pool owns the names for the lifetime of these identities.
      * 
      * Used for name-based member resolution at runtime.
      */
-    std::vector<std::pair<std::string_view, std::size_t>> bindings_;
+    std::vector<std::pair<void*, std::size_t>> binding_index_by_name_;
 
     std::vector<Binding> static_bindings_; // includes F_CALL slots and local status entries
 };
