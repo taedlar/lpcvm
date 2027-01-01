@@ -28,7 +28,9 @@ public:
     // A constant table is required to intern variable and status names from globals.
     ObjectClass(std::size_t num_vars = 0, ConstTable* consts = nullptr, SymbolTable* globals = nullptr,
                 std::size_t num_methods = 0, bool allow_implicit_create = false);
-    ~ObjectClass() = default;
+    ObjectClass(const ObjectClass& other);
+    ObjectClass& operator=(const ObjectClass& other);
+    ~ObjectClass();
 
     // Host-supplied compilation identity, independent of debug/#line locations.
     std::string_view source_file() const;
@@ -36,16 +38,17 @@ public:
     std::size_t num_mounts() const { return mounts_.size(); }
     const lpcvm::ObjectRef& get_mount(std::size_t index) const { return mounts_.at(index); }
     const LpcStringRef& get_mount_name(std::size_t index) const { return mount_names_.at(index); }
-    std::size_t num_variables() const { return num_variables_; }
+    // Own logical slots include statuses but exclude inherited slots.
+    std::size_t num_variables() const { return num_own_variables_; }
     std::size_t num_variables_inheriting() const;
     bool is_status_variable(std::size_t index) const;
     std::optional<std::size_t> lookup_status(std::string_view name) const;
-    std::shared_ptr<const ObjectStateLayout> state_layout() const;
     void freeze();
-    const ObjectStateLayout& frozen_state_layout() const {
-        if (!identity_.frozen.load(std::memory_order_acquire) || !state_layout_cache_)
+    // The returned layout is valid for this class's lifetime after freezing.
+    const ObjectStateLayout& state_layout() const {
+        if (!identity_.frozen.load(std::memory_order_acquire))
             throw std::runtime_error("Object class is not frozen");
-        return *state_layout_cache_->layout;
+        return *state_layout_;
     }
     bool lookup_initializer(VirtualTable::Binding& binding) const;
 
@@ -98,10 +101,10 @@ private:
     friend class LpcCompiler;
     std::size_t direct_inherit_index(std::size_t index) const;
     int32_t register_inheritance_path(const std::vector<std::size_t>& path);
+    std::unique_ptr<const ObjectStateLayout> build_state_layout() const;
     struct Identity {
         Identity();
         Identity(const Identity&);
-        Identity& operator=(const Identity&);
         uint64_t value;
         std::atomic<bool> frozen{false};
     } identity_;
@@ -112,12 +115,8 @@ private:
     std::vector<LpcStringRef> mount_names_;
     std::shared_ptr<ConstPool> const_pool_;
     std::shared_ptr<VirtualTable> virtual_table_;
-    std::size_t num_variables_; // (not including inherited variables)
-    struct StateLayoutCache {
-        std::shared_ptr<const ObjectStateLayout> layout;
-        uint64_t epoch;
-    };
-    mutable std::shared_ptr<const StateLayoutCache> state_layout_cache_;
+    std::size_t num_own_variables_;
+    std::unique_ptr<const ObjectStateLayout> state_layout_;
     // debug information
     std::map<std::size_t, SourceLocation> source_locations_;
 };

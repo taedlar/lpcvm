@@ -18,7 +18,7 @@ LpcObject::LpcObject(std::shared_ptr<FabricType> sb, std::shared_ptr<ObjectClass
     }
     if (program_) {
         program_->freeze();
-        const auto& layout = program_->frozen_state_layout();
+        const auto& layout = program_->state_layout();
         state_ = std::unique_ptr<ObjectState>(new ObjectState(layout));
         initialize_status_storage(layout.num_statuses);
     }
@@ -29,19 +29,19 @@ LpcObject::~LpcObject() = default;
 lpcvm::svalue_t& LpcObject::variable_at(std::size_t index) {
     if (!program_ || !state_)
         throw std::runtime_error("Object has no state");
-    return state_->variable_at(program_->frozen_state_layout(), index);
+    return state_->variable_at(program_->state_layout(), index);
 }
 
 const lpcvm::svalue_t& LpcObject::variable_at(std::size_t index) const {
     if (!program_ || !state_)
         throw std::runtime_error("Object has no state");
-    return state_->variable_at(program_->frozen_state_layout(), index);
+    return state_->variable_at(program_->state_layout(), index);
 }
 
 std::size_t LpcObject::status_index(std::size_t index) const {
     if (!program_ || !state_)
         throw std::runtime_error("Object has no state");
-    return state_->status_index(program_->frozen_state_layout(), index);
+    return state_->status_index(program_->state_layout(), index);
 }
 
 void LpcObject::initialize_declarations() {

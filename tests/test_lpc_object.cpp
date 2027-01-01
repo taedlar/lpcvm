@@ -312,9 +312,8 @@ TEST(LpcObjectTest, StatusAndMethodBindingsKeepIndependentInheritedLookups) {
     EXPECT_EQ(child->lookup_status("status_name"), 1u);
     EXPECT_TRUE(child->lookup_method("method_name", nullptr));
     EXPECT_TRUE(child->lookup_method("status_name", nullptr));
-    EXPECT_EQ(child->state_layout()->num_statuses, 2u);
-
     auto object = lpcvm::create_shared<LpcObject>(runtime, child);
+    EXPECT_EQ(child->state_layout().num_statuses, 2u);
     auto invoke = runtime->make_shared_string("invoke");
     lpcvm::DataStack stack;
     lpcvm::ReturnStack control;
@@ -330,7 +329,8 @@ TEST(LpcObjectTest, StatusAndMethodBindingsKeepIndependentInheritedLookups) {
     ASSERT_NE(private_child, nullptr);
     private_child->inherit_from(parent);
     EXPECT_FALSE(private_child->lookup_status("status_name"));
-    EXPECT_EQ(private_child->state_layout()->num_statuses, 2u);
+    private_child->freeze();
+    EXPECT_EQ(private_child->state_layout().num_statuses, 2u);
 }
 
 TEST(LpcObjectTest, StatusesArePrivateUnlessExplicitlyPublic) {
@@ -467,8 +467,9 @@ TEST(LpcObjectTest, InstancesFreezeTheEntireClassGraphAndKeepTheirLayout) {
     ASSERT_NE(parent, nullptr);
     auto child = std::make_shared<ObjectClass>(1);
     child->inherit_from(parent);
+    EXPECT_THROW(child->state_layout(), std::runtime_error);
     auto instance = lpcvm::create_shared<LpcObject>(runtime, child);
-    const auto layout = child->state_layout();
+    const auto* layout = &child->state_layout();
 
     auto extra = std::make_shared<ObjectClass>(1);
     EXPECT_THROW(child->inherit_from(extra), std::runtime_error);
@@ -476,12 +477,23 @@ TEST(LpcObjectTest, InstancesFreezeTheEntireClassGraphAndKeepTheirLayout) {
     EXPECT_THROW(*parent = ObjectClass(), std::runtime_error);
     auto unrelated = std::make_shared<ObjectClass>();
     unrelated->inherit_from(extra);
-    EXPECT_EQ(child->state_layout(), layout);
+    EXPECT_EQ(&child->state_layout(), layout);
 
     auto copy = std::make_shared<ObjectClass>(*child);
+    EXPECT_THROW(copy->state_layout(), std::runtime_error);
     EXPECT_NO_THROW(copy->inherit_from(extra));
     auto second = lpcvm::create_shared<LpcObject>(runtime, copy);
-    EXPECT_NE(copy->state_layout(), layout);
+    EXPECT_NE(&copy->state_layout(), layout);
+    EXPECT_EQ(copy->state_layout().slots.size(), 4u);
+    EXPECT_EQ(child->state_layout().slots.size(), 3u);
+
+    ObjectClass assigned;
+    assigned = *child;
+    EXPECT_THROW(assigned.state_layout(), std::runtime_error);
+    assigned.inherit_from(extra);
+    assigned.freeze();
+    EXPECT_EQ(assigned.state_layout().slots.size(), 4u);
+    EXPECT_NE(&assigned.state_layout(), layout);
 
     lpcvm::Execution entry(runtime);
     ASSERT_TRUE(child->lookup_method("read", &entry));
@@ -490,6 +502,45 @@ TEST(LpcObjectTest, InstancesFreezeTheEntireClassGraphAndKeepTheirLayout) {
     lpcvm::DataStack stack;
     ASSERT_EQ(entry.with_object(instance).execute(control, stack), 1);
     EXPECT_EQ(std::get<int64_t>(stack.top()), 8);
+}
+
+TEST(LpcObjectTest, FailedLayoutBuildDoesNotFreezeClassGraph) {
+    auto parent = std::make_shared<ObjectClass>(1);
+    auto child = std::make_shared<ObjectClass>();
+    child->inherit_from(parent);
+    child->inherit_from(std::make_shared<ObjectClass>(1));
+    parent->inherit_from(std::make_shared<ObjectClass>(1));
+
+    EXPECT_THROW(child->freeze(), std::runtime_error);
+    EXPECT_THROW(child->state_layout(), std::runtime_error);
+    EXPECT_THROW(parent->state_layout(), std::runtime_error);
+    EXPECT_NO_THROW(parent->inherit_from(std::make_shared<ObjectClass>()));
+}
+
+TEST(LpcObjectTest, ReplacingUnfrozenAncestorInvalidatesLookupCaches) {
+    auto runtime = std::make_shared<ManagedRuntime>();
+    auto parent = std::make_shared<ObjectClass>();
+    auto child = std::make_shared<ObjectClass>();
+    child->inherit_from(parent);
+    lpcvm::Execution entry(runtime);
+    EXPECT_FALSE(runtime->lookup_lpc_status(*child, "ready"));
+    EXPECT_FALSE(runtime->lookup_lpc_method(child, "value", entry));
+
+    LpcCompiler compiler;
+    compiler.use_fabric(runtime);
+    ASSERT_TRUE(compiler.parse("public status ready; int value() { return 7; }"));
+    auto replacement = compiler.generate_code();
+    ASSERT_NE(replacement, nullptr);
+    *parent = *replacement;
+    EXPECT_EQ(runtime->lookup_lpc_status(*child, "ready"), 0u);
+    ASSERT_TRUE(runtime->lookup_lpc_method(child, "value", entry));
+
+    auto object = lpcvm::create_shared<LpcObject>(runtime, child);
+    EXPECT_EQ(child->state_layout().num_statuses, 1u);
+    lpcvm::ReturnStack control;
+    lpcvm::DataStack stack;
+    ASSERT_EQ(entry.with_object(object).execute(control, stack), 1);
+    EXPECT_EQ(std::get<uint32_t>(stack.top()), 7u);
 }
 
 TEST(LpcObjectTest, ConcurrentInstancesShareTheFrozenLayout) {
@@ -615,9 +666,10 @@ TEST(LpcObjectTest, StatusStoragePacksBitsAcrossWordBoundaries) {
     ASSERT_TRUE(compiler.parse(source));
     auto program = compiler.generate_code();
     ASSERT_NE(program, nullptr);
-    const auto layout = program->state_layout();
-    EXPECT_EQ(layout->num_values, 2u);
-    EXPECT_EQ(layout->num_statuses, 130u);
+    program->freeze();
+    const auto& layout = program->state_layout();
+    EXPECT_EQ(layout.num_values, 2u);
+    EXPECT_EQ(layout.num_statuses, 130u);
     auto first = lpcvm::create_shared<LpcObject>(runtime, program);
     auto second = lpcvm::create_shared<LpcObject>(runtime, program);
     EXPECT_THROW(first->variable_at(0), std::runtime_error);

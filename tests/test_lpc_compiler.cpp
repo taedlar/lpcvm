@@ -955,7 +955,6 @@ TEST_F(InheritanceTest, PathBindingsSurviveCopiesAndLaterDirectInheritance) {
     EXPECT_EQ(program->get_inherit(0).parent, middle);
     EXPECT_EQ(copy->get_inherit(1).parent, added);
     EXPECT_EQ(copy->num_variables_inheriting(), 3u);
-    EXPECT_EQ(copy->state_layout()->num_statuses, 2u);
     EXPECT_EQ(copy->lookup_status("enabled"), 2u);
     ObjectClass::ResolvedMethod selected;
     ASSERT_TRUE(copy->resolve_method("f", selected, true, 1));
@@ -966,6 +965,7 @@ TEST_F(InheritanceTest, PathBindingsSurviveCopiesAndLaterDirectInheritance) {
 
     ASSERT_EQ(copy->num_inherits(), 2u);
     LpcObject::create(fabric, "Copy", copy);
+    EXPECT_EQ(copy->state_layout().num_statuses, 2u);
     EXPECT_EQ(call("Copy", "bound"), 3);
     EXPECT_EQ(call("Copy", "dynamic"), 9);
     EXPECT_THROW(middle->inherit_from(added), std::runtime_error);
